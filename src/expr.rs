@@ -200,6 +200,12 @@ impl<F: Field> Constraint<F> {
         Self::default()
     }
 
+    /// Returns the monomials of the constraint: the exponent of every variable of every monomial,
+    /// and the coefficient of the monomial.
+    pub(crate) fn monomials(&self) -> &BTreeMap<BTreeMap<Variable, isize>, F> {
+        &self.monomials
+    }
+
     pub(crate) fn get_min_column_index(&self) -> usize {
         self.monomials
             .iter()

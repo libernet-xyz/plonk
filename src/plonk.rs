@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;
 use std::sync::LazyLock;
 
+pub mod solidity;
+
 /// The default of [`CircuitOptions::blowup_log2`]: a blowup factor of 16, in logarithmic form.
 ///
 /// Used with the underlying PCS to compute low-degree extensions.
