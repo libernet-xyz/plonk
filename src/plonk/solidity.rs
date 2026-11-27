@@ -9,8 +9,9 @@ use super::{CompressedCircuit, GateInstance, get_rotation_set, num_witness_rando
 use crate::expr::Constraint;
 use anyhow::{Result, anyhow};
 use sha3::{Digest, Keccak256};
+use starkom_bluesky::Scalar;
 use starkom_ff::PrimeField256;
-use starkom_pcs::hash::Hasher;
+use starkom_pcs::hash::{Hasher, Keccak256Hash};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -22,6 +23,9 @@ const MONOMIAL_GROUP_SIZE: usize = 6;
 /// The calldata offset of the gate table in the calls to the other gate libraries: after the
 /// function selector and the offset and the length of the `uint256[]` argument.
 const GATE_TABLE_CALLDATA_OFFSET: usize = 0x44;
+
+/// The import path of `PLONK.sol` of `@starkom/evm-verifier`, which declares `PlonkVerifier`.
+const PLONK_VERIFIER_IMPORT_PATH: &str = "@starkom/evm-verifier/contracts/PLONK.sol";
 
 /// The default of [`Options::max_monomials_per_gate_library`].
 pub const DEFAULT_MAX_MONOMIALS_PER_GATE_LIBRARY: usize = 512;
@@ -682,38 +686,48 @@ library {name} {{
     }
 }
 
-impl<G: PrimeField256, H: Hasher<G>> CompressedCircuit<G, G, H> {
+impl CompressedCircuit<Scalar, Scalar, Keccak256Hash<Scalar>> {
     /// Generates a Solidity verifier of the proofs of the circuit, for the EVM.
+    ///
+    /// Only circuits over BlueSky with the Keccak-256 hash backend are supported, because those are
+    /// the ones that `PlonkVerifier` of `@starkom/evm-verifier` can verify.
     ///
     /// Returns the libraries of the verifier. They import each other from their own directory, so
     /// their files must all be in the same directory, each named after its library with the `.sol`
     /// extension. `name` is the name of the circuit, which prefixes the names of the libraries, so
     /// it must be a Solidity identifier.
     ///
-    /// For now the verifier only has the gate libraries, and the rest of it must be written by
-    /// hand with `PlonkVerifier` of `@starkom/evm-verifier`. The gate libraries evaluate the gate
-    /// constraint of the circuit, i.e. the sum, over the gate instances k, of
-    /// selector_k(xi) * delta^k * C_k (see [`Self::verify`]). The verifier gets it from the entry
-    /// library, `<name>Gates` in `<name>Gates.sol`:
+    /// The first library is the verifier, `<name>Verifier`. Its file also declares the interface
+    /// that dApps call it through, `I<name>Verifier`:
     ///
     /// ```solidity
-    /// function addGateConstraint(
-    ///   uint256[][] calldata evaluations,
-    ///   uint256 delta,
-    ///   uint256 result,
-    ///   uint256 weight
-    /// ) external view returns (uint256, uint256);
+    /// function verify(
+    ///   bytes calldata proof
+    /// ) external view returns (uint256[n] memory publicInputs);
     /// ```
     ///
-    /// `evaluations` are those returned by `PlonkVerifier.verify` (`PlonkProof.evaluations`): the
-    /// evaluations of all the committed polynomials at the opened points. The function returns
-    /// `result` plus the gate constraint times `weight`, and the power of delta of the next gate
-    /// instance, i.e. `weight * delta^K` with K gate instances.
+    /// `proof` is a proof encoded in SCPF (see [`Proof::to_scpf`](super::Proof::to_scpf)). The
+    /// function reverts if the proof is invalid, and returns the values of the n public cells of
+    /// the circuit, sorted like [`Self::public_cells`]. If there are no public cells, it returns
+    /// nothing. The verifier imports `PlonkVerifier` from
+    /// `@starkom/evm-verifier/contracts/PLONK.sol` for all the checks that don't depend on the
+    /// gates of the circuit, and its internal `circuit()` function returns the description of the
+    /// circuit used by `PlonkVerifier`.
     ///
-    /// The entry library calls the other gate libraries, `<name>Gates1`, `<name>Gates2`, etc., with
-    /// `STATICCALL`, so it's only `pure` if there are no others. Every gate library evaluates at
-    /// most [`Options::max_monomials_per_gate_library`] monomials of the gate constraint: check
-    /// that every one fits in 24,576 bytes after compiling them (EIP-170).
+    /// The others are the gate libraries, which evaluate the gate constraint of the circuit: the
+    /// verifier calls `<name>Gates` with `DELEGATECALL`, and `<name>Gates` calls the others,
+    /// `<name>Gates1`, `<name>Gates2`, etc., with `STATICCALL`.
+    ///
+    /// All the libraries must be deployed on their own, so that they take no space in the code of
+    /// the dApps: deploy the other gate libraries first, then `<name>Gates` linked to them, then
+    /// `<name>Verifier` linked to `<name>Gates`. dApps link `<name>Verifier` and call it with
+    /// `I<name>Verifier(address(<name>Verifier)).verify(proof)`, which compiles to a `STATICCALL`.
+    /// Calling `<name>Verifier.verify(proof)` would compile to a `DELEGATECALL` instead, which runs
+    /// the verifier with write access to the state of the dApp.
+    ///
+    /// Every gate library evaluates at most [`Options::max_monomials_per_gate_library`] monomials
+    /// of the gate constraint: check that every library fits in 24,576 bytes after compiling them
+    /// (EIP-170).
     ///
     /// The generated code isn't formatted.
     pub fn make_solidity_verifier(&self, name: &str, options: &Options) -> Result<Vec<Library>> {
@@ -725,17 +739,143 @@ impl<G: PrimeField256, H: Hasher<G>> CompressedCircuit<G, G, H> {
         if !is_identifier {
             return Err(anyhow!("invalid circuit name {name:?}"));
         }
-        self.emit_gate_libraries(name, options)
+        let gate_libraries = self.emit_gate_libraries(name, options)?;
+        let mut result = vec![self.emit_verifier(name, options, &gate_libraries[0].name)?];
+        result.extend(gate_libraries);
+        Ok(result)
     }
 
-    /// Emits the gate libraries of the verifier.
+    /// Emits the verifier library, `<name>Verifier`, which calls the entry gate library,
+    /// `gate_library_name`.
     ///
-    /// The code of the monomials of the gate constraint is usually too large for a single contract
-    /// (EIP-170), so it's split across libraries. The entry library builds a table with the weights
-    /// `selector_k(xi) * delta^k`, the evaluations of the witness columns, and their powers,
-    /// evaluates the first monomials, and passes the table to the other libraries, which evaluate
-    /// the others.
-    fn emit_gate_libraries(&self, name: &str, options: &Options) -> Result<Vec<Library>> {
+    /// Its `verify` function follows [`Self::verify`]: `PlonkVerifier.verify` reads the proof,
+    /// verifies its DEEP-FRI proof, and derives its challenges, the entry gate library evaluates
+    /// the gate constraint, and `PlonkVerifier.checkConstraints` performs the algebraic checks.
+    fn emit_verifier(
+        &self,
+        name: &str,
+        options: &Options,
+        gate_library_name: &str,
+    ) -> Result<Library> {
+        let library_name = format!("{name}Verifier");
+        let num_public_cells = self.public_cells.len();
+        let returns = if num_public_cells > 0 {
+            format!(" returns (uint256[{num_public_cells}] memory publicInputs)")
+        } else {
+            String::new()
+        };
+        let public_inputs = if num_public_cells > 0 {
+            format!(
+                "    for (uint256 i = 0; i < {num_public_cells}; i++) {{
+      publicInputs[i] = plonkProof.publicInputs[i];
+    }}
+"
+            )
+        } else {
+            String::new()
+        };
+        let source = format!(
+            "{header}
+import \"{PLONK_VERIFIER_IMPORT_PATH}\";
+import \"./{gate_library_name}.sol\";
+
+interface I{library_name} {{
+  function verify(bytes calldata proof) external view{returns};
+}}
+
+library {library_name} {{
+  function verify(bytes calldata proof) external view{returns} {{
+    PlonkCircuit memory plonkCircuit = circuit();
+    PlonkProof memory plonkProof = PlonkVerifier.verify(plonkCircuit, proof);
+    (uint256 gateConstraint, ) = {gate_library_name}.addGateConstraint(
+      plonkProof.evaluations,
+      plonkProof.challenges.delta,
+      0,
+      1
+    );
+    PlonkVerifier.checkConstraints(plonkCircuit, plonkProof, gateConstraint);
+{public_inputs}  }}
+{circuit}}}
+",
+            header = options.header(),
+            circuit = self.circuit_description()?,
+        );
+        Ok(Library {
+            name: library_name,
+            source,
+        })
+    }
+
+    /// Returns the `circuit` function of the verifier library, which returns the `PlonkCircuit`
+    /// description of the circuit used by `PlonkVerifier`: the parts of the circuit other than the
+    /// gates.
+    fn circuit_description(&self) -> Result<String> {
+        let pcs_config = &self.pcs_config;
+        let commitment: String = self
+            .circuit_commitment
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let rotations = get_rotation_set(self.gates.iter().map(|(constraint, _)| constraint));
+        let num_rotations = rotations.len();
+        let rotation_assignments: String = rotations
+            .iter()
+            .enumerate()
+            .map(|(i, rotation)| format!("    result.rotations[{i}] = {rotation};\n"))
+            .collect();
+        let num_public_cells = self.public_cells.len();
+        let public_cell_assignments: String = self
+            .public_cells
+            .iter()
+            .enumerate()
+            .map(|(i, cell)| {
+                format!(
+                    "    result.publicCells[{i}] = PlonkCell({{ row: {}, column: {} }});\n",
+                    cell.row(),
+                    cell.column()
+                )
+            })
+            .collect();
+        // `PlonkVerifier.verify` ignores the FRI settings, because every proof chooses its own.
+        Ok(format!(
+            "
+  function circuit() internal pure returns (PlonkCircuit memory result) {{
+    result.commitment = 0x{commitment};
+    result.pcsConfig = DeepOptions({{
+      degreeBound: {degree_bound},
+      securityBits: {security_bits},
+      blowupLog2: {blowup_log2},
+      foldRate: 0,
+      maxRounds: 0,
+      grindingBits: {grinding_bits}
+    }});
+    result.numRows = {num_rows};
+    result.numColumns = {num_columns};
+    result.numGateSelectors = {num_gate_selectors};
+    result.numQuotientChunks = {num_quotient_chunks};
+    result.blinded = {blinded};
+    result.rotations = new int256[]({num_rotations});
+{rotation_assignments}    result.publicCells = new PlonkCell[]({num_public_cells});
+{public_cell_assignments}  }}
+",
+            degree_bound = pcs_config.degree_bound,
+            security_bits = pcs_config.security_bits,
+            blowup_log2 = pcs_config.blowup_log2,
+            grinding_bits = pcs_config.grinding_bits,
+            num_rows = self.num_rows,
+            num_columns = self.num_columns,
+            num_gate_selectors = self.num_gate_selectors()?,
+            num_quotient_chunks = self.get_num_quotient_chunks()?,
+            blinded = self.blinded,
+        ))
+    }
+}
+
+impl<G: PrimeField256, H: Hasher<G>> CompressedCircuit<G, G, H> {
+    /// Returns the number of distinct gate selectors, checking that every gate instance has one of
+    /// them, like [`Self::verify`].
+    fn num_gate_selectors(&self) -> Result<usize> {
         let num_gate_selectors = self
             .gates
             .iter()
@@ -757,7 +897,33 @@ impl<G: PrimeField256, H: Hasher<G>> CompressedCircuit<G, G, H> {
                 }
             }
         }
+        Ok(num_gate_selectors)
+    }
 
+    /// Emits the gate libraries of the verifier, the entry library first.
+    ///
+    /// The code of the monomials of the gate constraint is usually too large for a single contract
+    /// (EIP-170), so it's split across libraries. The entry library builds a table with the weights
+    /// `selector_k(xi) * delta^k`, the evaluations of the witness columns, and their powers,
+    /// evaluates the first monomials, and passes the table to the other libraries, which evaluate
+    /// the others. The verifier gets the gate constraint from the entry library, `<name>Gates`:
+    ///
+    /// ```solidity
+    /// function addGateConstraint(
+    ///   uint256[][] calldata evaluations,
+    ///   uint256 delta,
+    ///   uint256 result,
+    ///   uint256 weight
+    /// ) external view returns (uint256, uint256);
+    /// ```
+    ///
+    /// `evaluations` are those returned by `PlonkVerifier.verify` (`PlonkProof.evaluations`): the
+    /// evaluations of all the committed polynomials at the opened points. The function returns
+    /// `result` plus the gate constraint times `weight`, and the power of delta of the next gate
+    /// instance, i.e. `weight * delta^K` with K gate instances. It's only `pure` if there are no
+    /// other libraries.
+    fn emit_gate_libraries(&self, name: &str, options: &Options) -> Result<Vec<Library>> {
+        let num_gate_selectors = self.num_gate_selectors()?;
         let num_columns = self.num_columns;
         let witness_offset = num_gate_selectors + num_columns + 1;
         let layout = EvaluationLayout {
