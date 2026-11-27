@@ -1,11 +1,9 @@
-//! Solidity codegen for verifying the proofs of a [`CompressedCircuit`] on the EVM.
+//! Solidity codegen for verifying the proofs of a [`CompressedCircuit`] on the EVM (see
+//! [`CompressedCircuit::make_solidity_verifier`]).
 //!
-//! For now it only emits the gate libraries, which evaluate the gate constraint of a circuit for
-//! the algebraic checks of a verifier (see [`CompressedCircuit::emit_gate_libraries`]). They work
-//! with the evaluations returned by `PlonkVerifier.verify` (`PlonkProof.evaluations`) of
-//! `@starkom/evm-verifier`.
+//! The generated library contracts work with the `@starkom/evm-verifier` NPM package.
 //!
-//! The generated code isn't formatted: format it with Prettier.
+//! The generated code isn't formatted, so it needs to be formatted separately (e.g. with Prettier).
 
 use super::{CompressedCircuit, GateInstance, get_rotation_set, num_witness_randomizers};
 use crate::expr::Constraint;
@@ -685,11 +683,18 @@ library {name} {{
 }
 
 impl<G: PrimeField256, H: Hasher<G>> CompressedCircuit<G, G, H> {
-    /// Emits the Solidity libraries that evaluate the gate constraint of the circuit, for the
-    /// algebraic checks of an EVM verifier of its proofs.
+    /// Generates a Solidity verifier of the proofs of the circuit, for the EVM.
     ///
-    /// The gate constraint is the sum, over the gate instances k, of selector_k(xi) * delta^k * C_k
-    /// (see [`Self::verify`]). The verifier gets it from the entry library, `<name>Gates`:
+    /// Returns the libraries of the verifier. They import each other from their own directory, so
+    /// their files must all be in the same directory, each named after its library with the `.sol`
+    /// extension. `name` is the name of the circuit, which prefixes the names of the libraries, so
+    /// it must be a Solidity identifier.
+    ///
+    /// For now the verifier only has the gate libraries, and the rest of it must be written by
+    /// hand with `PlonkVerifier` of `@starkom/evm-verifier`. The gate libraries evaluate the gate
+    /// constraint of the circuit, i.e. the sum, over the gate instances k, of
+    /// selector_k(xi) * delta^k * C_k (see [`Self::verify`]). The verifier gets it from the entry
+    /// library, `<name>Gates` in `<name>Gates.sol`:
     ///
     /// ```solidity
     /// function addGateConstraint(
@@ -700,29 +705,18 @@ impl<G: PrimeField256, H: Hasher<G>> CompressedCircuit<G, G, H> {
     /// ) external view returns (uint256, uint256);
     /// ```
     ///
-    /// `evaluations` are those returned by `PlonkVerifier.verify` of `@starkom/evm-verifier`
-    /// (`PlonkProof.evaluations`): the evaluations of all the committed polynomials at the opened
-    /// points. The function returns `result` plus the gate constraint times `weight`, and the power
-    /// of delta of the next gate instance, i.e. `weight * delta^K` with K gate instances.
+    /// `evaluations` are those returned by `PlonkVerifier.verify` (`PlonkProof.evaluations`): the
+    /// evaluations of all the committed polynomials at the opened points. The function returns
+    /// `result` plus the gate constraint times `weight`, and the power of delta of the next gate
+    /// instance, i.e. `weight * delta^K` with K gate instances.
     ///
-    /// The code of the monomials of the gate constraint is usually too large for a single contract
-    /// (EIP-170), so it's split across libraries. The entry library builds a table with the
-    /// weights selector_k(xi) * delta^k, the evaluations of the witness columns, and their powers,
-    /// evaluates the first monomials, and passes the table to the other libraries,
-    /// `<name>Gates1`, `<name>Gates2`, etc., which evaluate the others. It calls them with
-    /// `STATICCALL`, so it's only `pure` if there are no others.
-    ///
-    /// Every library imports the others from its own directory, so their files must be in the same
-    /// directory, each named after its library with the `.sol` extension.
-    ///
-    /// Every gate library evaluates at most [`Options::max_monomials_per_gate_library`] monomials.
-    /// Check that every gate library fits in 24,576 bytes after compiling them.
+    /// The entry library calls the other gate libraries, `<name>Gates1`, `<name>Gates2`, etc., with
+    /// `STATICCALL`, so it's only `pure` if there are no others. Every gate library evaluates at
+    /// most [`Options::max_monomials_per_gate_library`] monomials of the gate constraint: check
+    /// that every one fits in 24,576 bytes after compiling them (EIP-170).
     ///
     /// The generated code isn't formatted.
-    ///
-    /// NOTE: this function is only public temporarily, for prototyping, until the codegen of the
-    /// whole verifier is ready.
-    pub fn emit_gate_libraries(&self, name: &str, options: &Options) -> Result<Vec<Library>> {
+    pub fn make_solidity_verifier(&self, name: &str, options: &Options) -> Result<Vec<Library>> {
         let mut characters = name.chars();
         let is_identifier = characters
             .next()
@@ -731,8 +725,17 @@ impl<G: PrimeField256, H: Hasher<G>> CompressedCircuit<G, G, H> {
         if !is_identifier {
             return Err(anyhow!("invalid circuit name {name:?}"));
         }
+        self.emit_gate_libraries(name, options)
+    }
 
-        // Like `verify`.
+    /// Emits the gate libraries of the verifier.
+    ///
+    /// The code of the monomials of the gate constraint is usually too large for a single contract
+    /// (EIP-170), so it's split across libraries. The entry library builds a table with the weights
+    /// `selector_k(xi) * delta^k`, the evaluations of the witness columns, and their powers,
+    /// evaluates the first monomials, and passes the table to the other libraries, which evaluate
+    /// the others.
+    fn emit_gate_libraries(&self, name: &str, options: &Options) -> Result<Vec<Library>> {
         let num_gate_selectors = self
             .gates
             .iter()
@@ -755,10 +758,6 @@ impl<G: PrimeField256, H: Hasher<G>> CompressedCircuit<G, G, H> {
             }
         }
 
-        // The commitment order of `verify`: the circuit batch (the gate selectors, the sigma
-        // polynomials, and the circuit area selector), the witness batch (the witness columns and
-        // their randomizers), the permutation argument batch (the accumulator and the helpers),
-        // and the quotient batch (the chunks and the FRI randomizer of blinded circuits).
         let num_columns = self.num_columns;
         let witness_offset = num_gate_selectors + num_columns + 1;
         let layout = EvaluationLayout {
