@@ -4024,13 +4024,27 @@ mod tests {
             .collect()
     }
 
+    /// The size of the header of SCPF data in bytes (see `FORMAT.md` in `starkom-scpf`).
+    const SCPF_HEADER_SIZE: usize = 64;
+
+    /// Returns the SHA3-256 hash of SCPF data after its header, i.e. of its pool and its stream, as
+    /// a canary of the changes of the layout and of the encoding.
+    ///
+    /// The header isn't hashed: it holds the version of `starkom-scpf`, which changes at every
+    /// release of the crate, and the layout identifier, which `test_proof_layout_identifier`
+    /// checks.
+    fn scpf_body_hash(data: &[u8]) -> H256 {
+        use sha3::Digest;
+        H256::from_slice(sha3::Sha3_256::digest(&data[SCPF_HEADER_SIZE..]).as_slice())
+    }
+
     /// Decodes the SCPF data of a PLONK proof over BlueSky back into its protobuf, following the
     /// layout of `SCPF.md`.
     ///
     /// The layout omits what verifiers derive from the circuit and from the parameters of the
     /// proof: the cells of the public inputs, the hash backends, the shapes of the batches and the
-    /// root of the circuit batch, the X-coordinates of the opened points, the query indices, and the
-    /// number of every repeated item but the coefficients of the folded quotient. They're taken
+    /// root of the circuit batch, the X-coordinates of the opened points, the query indices, and
+    /// the number of every repeated item but the coefficients of the folded quotient. They're taken
     /// from `source`, the protobuf of the encoded proof.
     fn decode_scpf_proof(data: &[u8], source: &proto::Proof) -> proto::Proof {
         use pcs::starkom::proto::pcs::v12 as pcs_proto;
@@ -4220,6 +4234,10 @@ mod tests {
         let data = proof.to_scpf();
         let source = proof.to_proto();
         assert_eq!(decode_scpf_proof(&data, &source), source);
+        assert_eq!(
+            scpf_body_hash(&data),
+            parse_hash("0xeb0aefe5450bb67ce78ec178366ec25d38441eedf9203fe92fcb5601caf9881b")
+        );
     }
 
     #[test]
@@ -4229,5 +4247,9 @@ mod tests {
         let data = proof.to_scpf();
         let source = proof.to_proto();
         assert_eq!(decode_scpf_proof(&data, &source), source);
+        assert_eq!(
+            scpf_body_hash(&data),
+            parse_hash("0xb4ea28031884078b9c830fa994dfd6bfb5809d3d4a012822e3957da6a3d2bc55")
+        );
     }
 }
