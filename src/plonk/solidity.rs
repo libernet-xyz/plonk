@@ -639,7 +639,7 @@ impl CompressedCircuit<Scalar, Scalar, Keccak256Hash<Scalar>> {
     /// ```solidity
     /// interface I<name>Verifier {
     ///   function verify(bytes calldata proof) external view returns (uint256[n] memory publicInputs);
-    ///   function circuit() internal pure returns (PlonkCircuit memory result);
+    ///   function circuit() external pure returns (PlonkCircuit memory result);
     /// }
     /// ```
     ///
@@ -649,7 +649,9 @@ impl CompressedCircuit<Scalar, Scalar, Keccak256Hash<Scalar>> {
     /// If there are no public cells it returns nothing.
     ///
     /// The `circuit()` function returns a description of the circuit containing its commitment hash
-    /// and several protocol parameters.
+    /// and several protocol parameters. It's `public` in the library, so that `verify` uses it too,
+    /// and dApps can read the description that the deployed verifier checks the proofs against
+    /// rather than compiling in a copy of their own.
     ///
     /// The other generated libraries are the gate libraries, which evaluate the gate constraints of
     /// the circuit. They're generated separately because the PLONKish algebraic checks may require
@@ -712,6 +714,8 @@ import \"./{gate_library_name}.sol\";
 
 interface I{library_name} {{
   function verify(bytes calldata proof) external view{returns};
+
+  function circuit() external pure returns (PlonkCircuit memory result);
 }}
 
 library {library_name} {{
@@ -737,9 +741,10 @@ library {library_name} {{
         })
     }
 
-    /// Returns the `circuit` function of the verifier library, which returns the `PlonkCircuit`
-    /// description of the circuit used by `PlonkVerifier`: the parts of the circuit other than the
-    /// gates.
+    /// Writes the `circuit` function of the verifier library, which returns the `PlonkCircuit`
+    /// description that the protocol commits to. It includes the circuit commitment hash and
+    /// several protocol parameters, and it's `public` so that `verify` calls it internally and
+    /// dApps externally.
     fn circuit_description(&self) -> Result<String> {
         let pcs_config = &self.pcs_config;
         let commitment: String = self
@@ -770,7 +775,7 @@ library {library_name} {{
             .collect();
         Ok(format!(
             "
-  function circuit() internal pure returns (PlonkCircuit memory result) {{
+  function circuit() public pure returns (PlonkCircuit memory result) {{
     result.commitment = 0x{commitment};
     result.pcsConfig = DeepOptions({{
       degreeBound: {degree_bound},
