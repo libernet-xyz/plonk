@@ -5,7 +5,7 @@
 //!
 //! The generated code isn't formatted, so it needs to be formatted separately (e.g. with Prettier).
 
-use super::{CompressedCircuit, GateInstance, get_rotation_set, num_witness_randomizers};
+use super::{CompressedCircuit, GateInstance, get_rotation_set};
 use crate::expr::Constraint;
 use anyhow::{Result, anyhow};
 use sha3::{Digest, Keccak256};
@@ -20,7 +20,7 @@ use std::ops::Range;
 /// every level keeps a copy of P on the stack, so the groups must be short enough for it.
 const MONOMIAL_GROUP_SIZE: usize = 6;
 
-/// The calldata offset of the gate table in the calls to the other gate libraries: after the
+/// The calldata offset of the gate table in the calls to the external gate libraries: after the
 /// function selector and the offset and the length of the `uint256[]` argument.
 const GATE_TABLE_CALLDATA_OFFSET: usize = 0x44;
 
@@ -28,7 +28,10 @@ const GATE_TABLE_CALLDATA_OFFSET: usize = 0x44;
 const PLONK_VERIFIER_IMPORT_PATH: &str = "@starkom/evm-verifier/contracts/PLONK.sol";
 
 /// The default of [`Options::max_monomials_per_gate_library`].
-pub const DEFAULT_MAX_MONOMIALS_PER_GATE_LIBRARY: usize = 512;
+///
+/// The gate libraries of the constraints of Poseidon1, which are very common, fit up to 552
+/// monomials. The default is a little lower, so that most gate libraries fit.
+pub const DEFAULT_MAX_MONOMIALS_PER_GATE_LIBRARY: usize = 500;
 
 /// The options of the codegen.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,10 +43,13 @@ pub struct Options {
     /// directive, e.g. `^0.8.34`.
     pub solidity_version: String,
 
-    /// The maximum number of monomials of the gate constraint that every gate library evaluates.
+    /// The maximum number of monomials of the gate constraint that every external gate library
+    /// evaluates.
     ///
-    /// Every gate library must fit in the code size limit of a contract (EIP-170) once compiled,
-    /// and how many monomials fit depends on their coefficients and factors.
+    /// Every external gate library must fit in the code size limit of a contract (EIP-170) once
+    /// compiled, and how many monomials fit depends on their coefficients and factors, so the
+    /// value is found by trial and error: lower it if a gate library doesn't fit, and raise it to
+    /// get fewer gate libraries.
     pub max_monomials_per_gate_library: usize,
 }
 
@@ -172,24 +178,10 @@ impl GateTable {
     }
 }
 
-/// Where a gate library reads the table from.
-#[derive(Debug, Clone, Copy)]
-enum GateTableLocation {
-    /// The entry library, which builds it in memory.
-    Memory,
-
-    /// The other libraries, which get it as their calldata.
-    Calldata,
-}
-
-impl GateTableLocation {
-    /// Returns the Yul expression that reads an entry of the table.
-    fn read(self, index: usize) -> String {
-        match self {
-            Self::Memory => format!("mload(add(table, {}))", 32 * index),
-            Self::Calldata => format!("calldataload({})", GATE_TABLE_CALLDATA_OFFSET + 32 * index),
-        }
-    }
+/// Returns the Yul expression that reads an entry of the table in an external gate library, which
+/// gets the table as its calldata.
+fn table_entry(index: usize) -> String {
+    format!("calldataload({})", GATE_TABLE_CALLDATA_OFFSET + 32 * index)
 }
 
 /// The gate constraint of a circuit, flattened into monomials.
@@ -301,11 +293,11 @@ impl<F: PrimeField256> FlatGateConstraint<F> {
 
 /// Returns the Yul expression of a monomial without its weight. Unit coefficients take no
 /// multiplication, and a coefficient c whose negation is shorter is written as -(-c).
-fn term<F: PrimeField256>(monomial: &Monomial<F>, location: GateTableLocation) -> String {
+fn term<F: PrimeField256>(monomial: &Monomial<F>) -> String {
     let product = monomial
         .factors
         .iter()
-        .map(|&index| location.read(index))
+        .map(|&index| table_entry(index))
         .reduce(|left, right| format!("mulmod({left}, {right}, p)"));
     let coefficient = monomial.coefficient;
     match product {
@@ -322,13 +314,7 @@ fn term<F: PrimeField256>(monomial: &Monomial<F>, location: GateTableLocation) -
 /// Returns the Yul code that adds monomials to `result`. The monomials of every instance are added
 /// up into `value`, in groups of [`MONOMIAL_GROUP_SIZE`], and `value` times the weight of the
 /// instance is added to `result`.
-fn monomials_code<F: PrimeField256>(
-    monomials: &[Monomial<F>],
-    location: GateTableLocation,
-) -> String {
-    if monomials.is_empty() {
-        return String::new();
-    }
+fn monomials_code<F: PrimeField256>(monomials: &[Monomial<F>]) -> String {
     let mut code = format!("let p := {}\n", F::MODULUS);
     let mut keyword = "let ";
     for instance_monomials in monomials.chunk_by(|left, right| left.instance == right.instance) {
@@ -337,7 +323,7 @@ fn monomials_code<F: PrimeField256>(
             let sum = group
                 .iter()
                 .rev()
-                .map(|monomial| term(monomial, location))
+                .map(term)
                 .reduce(|right, left| format!("addmod({left}, {right}, p)"))
                 .unwrap();
             if index == 0 {
@@ -349,28 +335,26 @@ fn monomials_code<F: PrimeField256>(
         }
         code.push_str(&format!(
             "result := addmod(result, mulmod({}, value, p), p)\n",
-            location.read(instance)
+            table_entry(instance)
         ));
     }
     code
 }
 
-/// What the gate libraries need to know about the evaluations they get, i.e. the evaluations of
-/// all the committed polynomials at the opened points (`PlonkProof.evaluations`).
+/// What the internal gate library needs to know about the evaluations it gets, i.e. the
+/// evaluations of all the committed polynomials at the opened points (`PlonkProof.evaluations`).
 struct EvaluationLayout {
     /// The rotations of the opened points, sorted: `evaluations[i]` holds the evaluations at
     /// `xi * omega^rotations[i]`.
     rotations: Vec<isize>,
-
-    /// The number of committed polynomials, i.e. of evaluations at every point.
-    num_polynomials: usize,
 
     /// The index of the first witness column among the evaluations at every point. The gate
     /// selectors come first.
     witness_offset: usize,
 }
 
-/// The gate libraries of a circuit.
+/// The gate libraries of a circuit: the internal library, which builds the table, and the external
+/// libraries, which evaluate the monomials.
 struct GateLibraries<'a, F: PrimeField256> {
     /// The name of the circuit, which prefixes the names of the libraries.
     name: &'a str,
@@ -381,13 +365,13 @@ struct GateLibraries<'a, F: PrimeField256> {
 
     gate_constraint: FlatGateConstraint<F>,
 
-    /// The range of the monomials of every library, the entry library first.
+    /// The range of the monomials of every external library, in order.
     ranges: Vec<Range<usize>>,
 }
 
 impl<'a, F: PrimeField256> GateLibraries<'a, F> {
-    /// Splits the monomials of the gate constraint across libraries, in order, with at most
-    /// `options.max_monomials_per_gate_library` each.
+    /// Splits the monomials of the gate constraint across the external libraries, in order, with
+    /// at most `options.max_monomials_per_gate_library` each.
     fn new(
         name: &'a str,
         options: &'a Options,
@@ -401,14 +385,10 @@ impl<'a, F: PrimeField256> GateLibraries<'a, F> {
             ));
         }
         let num_monomials = gate_constraint.monomials.len();
-        let mut ranges: Vec<Range<usize>> = (0..num_monomials)
+        let ranges = (0..num_monomials)
             .step_by(max_monomials)
             .map(|start| start..std::cmp::min(start + max_monomials, num_monomials))
             .collect();
-        if ranges.is_empty() {
-            // Without monomials there's still the entry library, which only builds the weights.
-            ranges.push(0..0);
-        }
         Ok(Self {
             name,
             options,
@@ -418,8 +398,8 @@ impl<'a, F: PrimeField256> GateLibraries<'a, F> {
         })
     }
 
-    /// Returns the name of a library: `<name>Gates` for the entry library (number 0), and
-    /// `<name>Gates<number>` for the others.
+    /// Returns the name of a library: `<name>Gates` for the internal library (number 0), and
+    /// `<name>Gates<number>` for the external ones, numbered from 1.
     fn library_name(&self, number: usize) -> String {
         if number == 0 {
             format!("{}Gates", self.name)
@@ -428,22 +408,16 @@ impl<'a, F: PrimeField256> GateLibraries<'a, F> {
         }
     }
 
-    /// Returns the source of the entry library, which builds the table, evaluates its own
-    /// monomials reading the table from memory, and calls the other libraries.
-    fn entry_library(&self) -> Result<Library> {
+    /// Returns the source of the internal library, whose `addGateConstraint` function builds the
+    /// table and passes it to the external libraries.
+    fn internal_library(&self) -> Result<Library> {
         let name = self.library_name(0);
         let modulus = F::MODULUS;
-        let layout = &self.layout;
-        let rotations = &layout.rotations;
-        let num_rotations = rotations.len();
-        let xi_index = rotations.binary_search(&0).unwrap();
-        let gate_constraint = &self.gate_constraint;
-        let table = &gate_constraint.table;
-        let num_polynomials = layout.num_polynomials;
-        let own_range = self.ranges[0].clone();
-        let num_other_libraries = self.ranges.len() - 1;
+        let table = &self.gate_constraint.table;
+        let num_external_libraries = self.ranges.len();
 
-        let selector_bytes: Vec<u8> = gate_constraint
+        let selector_bytes: Vec<u8> = self
+            .gate_constraint
             .selectors
             .iter()
             .map(|&selector| {
@@ -469,123 +443,86 @@ impl<'a, F: PrimeField256> GateLibraries<'a, F> {
         let selectors_literal = bytes_literal(&selector_bytes);
         let powers_literal = bytes_literal(&power_bytes);
 
-        let imports: String = (1..=num_other_libraries)
+        let imports: String = (1..=num_external_libraries)
             .map(|number| format!("import \"./{}.sol\";\n", self.library_name(number)))
             .collect();
-        let mutability = if num_other_libraries > 0 {
-            "view"
+        // Without external libraries, i.e. without monomials, the table only provides the weights.
+        let (mutability, body) = if num_external_libraries > 0 {
+            (
+                "view",
+                "    uint256 table;
+    (table, weight) = _buildTable(evaluations, delta, weight);
+    result = addmod(result, _callLibraries(table), P);
+",
+            )
         } else {
-            "pure"
+            (
+                "pure",
+                "    (, weight) = _buildTable(evaluations, delta, weight);\n",
+            )
         };
-        let length_checks: String = (0..num_rotations)
-            .map(|i| format!(" || evaluations[{i}].length != NUM_POLYNOMIALS"))
-            .collect();
-        let mut evaluation = String::new();
-        if !own_range.is_empty() {
-            evaluation.push_str("    result = addmod(result, _evaluate(table), P);\n");
-        }
-        if num_other_libraries > 0 {
-            evaluation.push_str("    result = addmod(result, _callLibraries(table), P);\n");
-        }
 
         let mut source = format!(
             "{header}
 {imports}
 library {name} {{
-  error InvalidEvaluations();
-
   uint256 constant P = {modulus};
-
-  uint256 constant NUM_POLYNOMIALS = {num_polynomials};
 
   bytes constant INSTANCE_SELECTORS = {selectors_literal};
 
   bytes constant POWERS = {powers_literal};
 
   function addGateConstraint(
-    uint256[][] calldata evaluations,
+    uint256[][] memory evaluations,
     uint256 delta,
     uint256 result,
     uint256 weight
-  ) external {mutability} returns (uint256, uint256) {{
-    if (evaluations.length != {num_rotations}{length_checks}) {{
-      revert InvalidEvaluations();
-    }}
-    uint256 table;
-    (table, weight) = _buildTable(evaluations, delta, weight);
-{evaluation}    return (result, weight);
+  ) internal {mutability} returns (uint256, uint256) {{
+{body}    return (result, weight);
   }}
 ",
             header = self.options.header(),
         );
-        source.push_str(&self.table_builder(xi_index));
-        if !own_range.is_empty() {
-            let code = monomials_code(
-                &gate_constraint.monomials[own_range.clone()],
-                GateTableLocation::Memory,
-            );
-            source.push_str(&format!(
-                "
-  function _evaluate(uint256 table) private pure returns (uint256 result) {{
-    assembly (\"memory-safe\") {{
-{code}    }}
-  }}
-"
-            ));
-        }
-        if num_other_libraries > 0 {
+        source.push_str(&self.table_builder());
+        if num_external_libraries > 0 {
             source.push_str(&self.library_calls());
         }
         source.push_str("}\n");
         Ok(Library { name, source })
     }
 
-    /// Returns the `_buildTable` function of the entry library. `xi_index` is the index of the
-    /// evaluations at xi, which hold the gate selectors.
-    fn table_builder(&self, xi_index: usize) -> String {
+    /// Returns the `_buildTable` function of the internal library.
+    ///
+    /// Every entry of `evaluations` is a pointer to the evaluations at one point: their number,
+    /// followed by the evaluations.
+    fn table_builder(&self) -> String {
         let modulus = F::MODULUS;
         let layout = &self.layout;
         let table = &self.gate_constraint.table;
         let num_instances = table.num_instances;
         let table_bytes = 32 * table.length;
         let columns_bytes = 32 * table.num_columns;
-        let witness_bytes = 32 * layout.witness_offset;
-        let xi_offset = if xi_index == 0 {
-            "evaluations.offset".to_string()
-        } else {
-            format!("add(evaluations.offset, {})", 32 * xi_index)
-        };
-        let xi_columns_start = 32
-            * table.evaluation(WitnessEvaluation {
-                rotation_index: xi_index,
-                column: 0,
-            });
-        let other_columns: String = (0..layout.rotations.len())
-            .filter(|&rotation_index| rotation_index != xi_index)
+        let witness_start = 32 * (layout.witness_offset + 1);
+        // The evaluations at xi hold the gate selectors.
+        let xi_pointer = 32 * (layout.rotations.binary_search(&0).unwrap() + 1);
+        let columns: String = (0..layout.rotations.len())
             .map(|rotation_index| {
                 let start = 32
                     * table.evaluation(WitnessEvaluation {
                         rotation_index,
                         column: 0,
                     });
-                format!(
-                    "      {{
-        let source := calldataload(add(evaluations.offset, {}))
-        source := add(add(evaluations.offset, source), {})
-        calldatacopy(add(table, {start}), source, {columns_bytes})
-      }}
-",
-                    32 * rotation_index,
-                    witness_bytes + 32,
-                )
+                let pointer = 32 * (rotation_index + 1);
+                let source = format!("add(mload(add(evaluations, {pointer})), {witness_start})");
+                format!("      mcopy(add(table, {start}), {source}, {columns_bytes})\n")
             })
             .collect();
-        let powers_start = 32 * (table.num_instances + layout.rotations.len() * table.num_columns);
+        let powers_start = 32 * (num_instances + layout.rotations.len() * table.num_columns);
         let num_power_descriptors = table.power_descriptors.len();
         format!(
             "
   function _buildTable(
-    uint256[][] calldata evaluations,
+    uint256[][] memory evaluations,
     uint256 delta,
     uint256 weight
   ) private pure returns (uint256 table, uint256 nextWeight) {{
@@ -594,17 +531,14 @@ library {name} {{
     assembly (\"memory-safe\") {{
       table := add(mload(0x40), {GATE_TABLE_CALLDATA_OFFSET})
       mstore(0x40, add(table, {table_bytes}))
-      {{
-        let atXi := add(add(evaluations.offset, calldataload({xi_offset})), 0x20)
-        for {{ let k := 0 }} lt(k, {num_instances}) {{ k := add(k, 1) }} {{
-          let selector := byte(0, mload(add(add(selectors, 0x20), k)))
-          let value := calldataload(add(atXi, shl(5, selector)))
-          mstore(add(table, shl(5, k)), mulmod(value, weight, {modulus}))
-          weight := mulmod(weight, delta, {modulus})
-        }}
-        calldatacopy(add(table, {xi_columns_start}), add(atXi, {witness_bytes}), {columns_bytes})
+      let atXi := add(mload(add(evaluations, {xi_pointer})), 0x20)
+      for {{ let k := 0 }} lt(k, {num_instances}) {{ k := add(k, 1) }} {{
+        let selector := byte(0, mload(add(add(selectors, 0x20), k)))
+        let value := mload(add(atXi, shl(5, selector)))
+        mstore(add(table, shl(5, k)), mulmod(value, weight, {modulus}))
+        weight := mulmod(weight, delta, {modulus})
       }}
-{other_columns}      let destination := add(table, {powers_start})
+{columns}      let destination := add(table, {powers_start})
       for {{ let d := 0 }} lt(d, {num_power_descriptors}) {{ d := add(d, 1) }} {{
         let descriptor := shr(232, mload(add(add(powers, 0x20), mul(d, 3))))
         let base := add(table, shl(5, shr(8, descriptor)))
@@ -622,30 +556,31 @@ library {name} {{
         )
     }
 
-    /// Returns the `_callLibraries` function of the entry library.
+    /// Returns the `_callLibraries` function of the internal library, which calls every external
+    /// library with `STATICCALL` and adds up their results.
     fn library_calls(&self) -> String {
         let modulus = F::MODULUS;
-        let num_other_libraries = self.ranges.len() - 1;
+        let num_external_libraries = self.ranges.len();
         let table_length = self.gate_constraint.table.length;
         let input_size = GATE_TABLE_CALLDATA_OFFSET + 32 * table_length;
         let function_selector: String = Keccak256::digest(b"evaluate(uint256[])")[..4]
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        let addresses = (1..=num_other_libraries)
+        let addresses = (1..=num_external_libraries)
             .map(|number| format!("address({})", self.library_name(number)))
             .collect::<Vec<String>>()
             .join(", ");
         format!(
             "
   function _callLibraries(uint256 table) private view returns (uint256 result) {{
-    address[{num_other_libraries}] memory libraries = [{addresses}];
+    address[{num_external_libraries}] memory libraries = [{addresses}];
     assembly (\"memory-safe\") {{
       let input := sub(table, {GATE_TABLE_CALLDATA_OFFSET})
       mstore(input, shl(224, 0x{function_selector}))
       mstore(add(input, 0x04), 0x20)
       mstore(add(input, 0x24), {table_length})
-      for {{ let i := 0 }} lt(i, {num_other_libraries}) {{ i := add(i, 1) }} {{
+      for {{ let i := 0 }} lt(i, {num_external_libraries}) {{ i := add(i, 1) }} {{
         let library := mload(add(libraries, shl(5, i)))
         let success := staticcall(gas(), library, input, {input_size}, 0, 0x20)
         if iszero(and(success, eq(returndatasize(), 0x20))) {{
@@ -660,13 +595,13 @@ library {name} {{
         )
     }
 
-    /// Returns the source of another library, which evaluates its monomials reading the table from
-    /// calldata.
-    fn other_library(&self, number: usize) -> Library {
+    /// Returns the source of an external library, which evaluates its monomials reading the table
+    /// from its calldata.
+    fn external_library(&self, number: usize) -> Library {
         let name = self.library_name(number);
-        let monomials = &self.gate_constraint.monomials[self.ranges[number].clone()];
+        let monomials = &self.gate_constraint.monomials[self.ranges[number - 1].clone()];
         let table_length = self.gate_constraint.table.length;
-        let code = monomials_code(monomials, GateTableLocation::Calldata);
+        let code = monomials_code(monomials);
         let source = format!(
             "{header}
 library {name} {{
@@ -714,22 +649,25 @@ impl CompressedCircuit<Scalar, Scalar, Keccak256Hash<Scalar>> {
     /// gates of the circuit, and its internal `circuit()` function returns the description of the
     /// circuit used by `PlonkVerifier`.
     ///
-    /// The others are the gate libraries, which evaluate the gate constraint of the circuit: the
-    /// verifier calls `<name>Gates` with `DELEGATECALL`, and `<name>Gates` calls the others,
-    /// `<name>Gates1`, `<name>Gates2`, etc., with `STATICCALL`.
+    /// The others are the gate libraries, which evaluate the gate constraint of the circuit.
+    /// `<name>Gates` is an internal library, compiled into the verifier, that builds a table of
+    /// the values read by the monomials of the gate constraint. It passes the table to the
+    /// external gate libraries, `<name>Gates1`, `<name>Gates2`, etc., with `STATICCALL`, and they
+    /// evaluate the monomials.
     ///
-    /// All the libraries must be deployed on their own, so that they take no space in the code of
-    /// the dApps: deploy the other gate libraries first, then `<name>Gates` linked to them, then
-    /// `<name>Verifier` linked to `<name>Gates`. dApps link `<name>Verifier` and call it with
+    /// The external libraries must be deployed on their own, so that they take no space in the
+    /// code of the dApps: deploy the external gate libraries first, then `<name>Verifier` linked
+    /// to them. dApps link `<name>Verifier` and call it with
     /// `I<name>Verifier(address(<name>Verifier)).verify(proof)`, which compiles to a `STATICCALL`.
     /// Calling `<name>Verifier.verify(proof)` would compile to a `DELEGATECALL` instead, which runs
     /// the verifier with write access to the state of the dApp.
     ///
-    /// Every gate library evaluates at most [`Options::max_monomials_per_gate_library`] monomials
-    /// of the gate constraint: check that every library fits in 24,576 bytes after compiling them
-    /// (EIP-170).
+    /// Every external gate library evaluates at most [`Options::max_monomials_per_gate_library`]
+    /// monomials of the gate constraint: check that every library fits in 24,576 bytes after
+    /// compiling them (EIP-170).
     ///
-    /// The generated code isn't formatted.
+    /// The generated code uses `MCOPY`, so it needs the Cancun version of the EVM or a later one.
+    /// It isn't formatted.
     pub fn make_solidity_verifier(&self, name: &str, options: &Options) -> Result<Vec<Library>> {
         let mut characters = name.chars();
         let is_identifier = characters
@@ -745,12 +683,13 @@ impl CompressedCircuit<Scalar, Scalar, Keccak256Hash<Scalar>> {
         Ok(result)
     }
 
-    /// Emits the verifier library, `<name>Verifier`, which calls the entry gate library,
+    /// Emits the verifier library, `<name>Verifier`, which calls the internal gate library,
     /// `gate_library_name`.
     ///
     /// Its `verify` function follows [`Self::verify`]: `PlonkVerifier.verify` reads the proof,
-    /// verifies its DEEP-FRI proof, and derives its challenges, the entry gate library evaluates
-    /// the gate constraint, and `PlonkVerifier.checkConstraints` performs the algebraic checks.
+    /// verifies its DEEP-FRI proof, and derives its challenges, the internal gate library
+    /// evaluates the gate constraint, and `PlonkVerifier.checkConstraints` performs the algebraic
+    /// checks.
     fn emit_verifier(
         &self,
         name: &str,
@@ -900,51 +839,43 @@ impl<G: PrimeField256, H: Hasher<G>> CompressedCircuit<G, G, H> {
         Ok(num_gate_selectors)
     }
 
-    /// Emits the gate libraries of the verifier, the entry library first.
+    /// Emits the gate libraries of the verifier, the internal library first.
     ///
     /// The code of the monomials of the gate constraint is usually too large for a single contract
-    /// (EIP-170), so it's split across libraries. The entry library builds a table with the weights
-    /// `selector_k(xi) * delta^k`, the evaluations of the witness columns, and their powers,
-    /// evaluates the first monomials, and passes the table to the other libraries, which evaluate
-    /// the others. The verifier gets the gate constraint from the entry library, `<name>Gates`:
+    /// (EIP-170), so it's split across external libraries. The internal library builds a table
+    /// with the weights `selector_k(xi) * delta^k`, the evaluations of the witness columns, and
+    /// their powers, and passes it to the external libraries, which evaluate the monomials. The
+    /// verifier gets the gate constraint from the internal library, `<name>Gates`:
     ///
     /// ```solidity
     /// function addGateConstraint(
-    ///   uint256[][] calldata evaluations,
+    ///   uint256[][] memory evaluations,
     ///   uint256 delta,
     ///   uint256 result,
     ///   uint256 weight
-    /// ) external view returns (uint256, uint256);
+    /// ) internal view returns (uint256, uint256);
     /// ```
     ///
     /// `evaluations` are those returned by `PlonkVerifier.verify` (`PlonkProof.evaluations`): the
     /// evaluations of all the committed polynomials at the opened points. The function returns
     /// `result` plus the gate constraint times `weight`, and the power of delta of the next gate
     /// instance, i.e. `weight * delta^K` with K gate instances. It's only `pure` if there are no
-    /// other libraries.
+    /// external libraries, i.e. no monomials.
     fn emit_gate_libraries(&self, name: &str, options: &Options) -> Result<Vec<Library>> {
         let num_gate_selectors = self.num_gate_selectors()?;
         let num_columns = self.num_columns;
-        let witness_offset = num_gate_selectors + num_columns + 1;
         let layout = EvaluationLayout {
             rotations: get_rotation_set(self.gates.iter().map(|(constraint, _)| constraint))
                 .into_iter()
                 .collect(),
-            num_polynomials: witness_offset
-                + num_columns
-                + num_witness_randomizers::<G>(self.blinded, num_columns)
-                + 1
-                + num_columns
-                + self.get_num_quotient_chunks()?
-                + usize::from(self.blinded),
-            witness_offset,
+            witness_offset: num_gate_selectors + num_columns + 1,
         };
 
         let gate_constraint = FlatGateConstraint::new(&self.gates, &layout.rotations, num_columns)?;
         let libraries = GateLibraries::new(name, options, layout, gate_constraint)?;
-        let mut result = vec![libraries.entry_library()?];
-        for number in 1..libraries.ranges.len() {
-            result.push(libraries.other_library(number));
+        let mut result = vec![libraries.internal_library()?];
+        for number in 1..=libraries.ranges.len() {
+            result.push(libraries.external_library(number));
         }
         Ok(result)
     }
