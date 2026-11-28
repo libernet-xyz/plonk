@@ -776,7 +776,6 @@ library {library_name} {{
                 )
             })
             .collect();
-        // `PlonkVerifier.verify` ignores the FRI settings, because every proof chooses its own.
         Ok(format!(
             "
   function circuit() internal pure returns (PlonkCircuit memory result) {{
@@ -785,8 +784,6 @@ library {library_name} {{
       degreeBound: {degree_bound},
       securityBits: {security_bits},
       blowupLog2: {blowup_log2},
-      foldRate: 0,
-      maxRounds: 0,
       grindingBits: {grinding_bits}
     }});
     result.numRows = {num_rows};
