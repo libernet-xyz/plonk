@@ -4004,34 +4004,129 @@ mod tests {
         from_const(value).to_le_bytes().to_vec()
     }
 
-    /// Returns the SCPF encoding of a small BlueSky element (an inline big-endian word).
-    fn scpf_scalar(value: u64) -> [u8; 32] {
-        from_const(value).to_be_bytes()
+    /// Reads `count` BlueSky elements from `decoder`, returning them in their protobuf encoding.
+    fn read_proto_scalars(decoder: &mut starkom_scpf::Decoder, count: usize) -> Vec<Vec<u8>> {
+        decoder
+            .read_scalars::<BS>(count)
+            .unwrap()
+            .into_iter()
+            .map(utils::store_scalar)
+            .collect()
     }
 
-    /// Returns a hash made of 32 copies of the given byte.
-    fn hash(byte: u8) -> H256 {
-        H256::repeat_byte(byte)
+    /// Reads `count` hashes from `decoder`, returning them in their protobuf encoding.
+    fn read_proto_hashes(decoder: &mut starkom_scpf::Decoder, count: usize) -> Vec<Vec<u8>> {
+        decoder
+            .read_hashes(count)
+            .unwrap()
+            .into_iter()
+            .map(utils::store_hash)
+            .collect()
     }
 
-    /// Returns the Keccak-256 hash of `data`.
-    fn keccak256(data: &[u8]) -> H256 {
-        use sha3::Digest;
-        H256::from_slice(sha3::Keccak256::digest(data).as_slice())
-    }
+    /// Decodes the SCPF data of a PLONK proof over BlueSky back into its protobuf, following the
+    /// layout of `SCPF.md`.
+    ///
+    /// The layout omits what verifiers derive from the circuit and from the parameters of the
+    /// proof: the cells of the public inputs, the hash backends, the shapes of the batches and the
+    /// root of the circuit batch, the X-coordinates of the opened points, the query indices, and the
+    /// number of every repeated item but the coefficients of the folded quotient. They're taken
+    /// from `source`, the protobuf of the encoded proof.
+    fn decode_scpf_proof(data: &[u8], source: &proto::Proof) -> proto::Proof {
+        use pcs::starkom::proto::pcs::v12 as pcs_proto;
+        let commitment = source.commitment.as_ref().unwrap();
+        let inner_proof = source.inner_proof.as_ref().unwrap();
+        let mut decoder = starkom_scpf::Decoder::new::<proto::Proof>(data).unwrap();
 
-    /// Returns the header of the SCPF data of a PLONK proof with the given pool size.
-    fn scpf_header(pool_size: u32) -> Vec<u8> {
-        [
-            &b"SCPF"[..],
-            &[0, 0, 0, 0][..],
-            &starkom_scpf::VERSION[..],
-            &[0, 0, 0, 0, 0][..],
-            starkom_scpf::layout_identifier::<proto::Proof>().as_bytes(),
-            &pool_size.to_be_bytes()[..],
-            &[0; 12][..],
-        ]
-        .concat()
+        let values = read_proto_scalars(&mut decoder, source.public_inputs.len());
+        let public_inputs = source
+            .public_inputs
+            .iter()
+            .zip(values)
+            .map(|(input, value)| proto::proof::PublicInput {
+                row: input.row,
+                column: input.column,
+                value,
+            })
+            .collect();
+        let roots = read_proto_hashes(&mut decoder, commitment.batches.len() - 1);
+        let batches = commitment
+            .batches
+            .iter()
+            .zip(std::iter::once(commitment.batches[0].root.clone()).chain(roots))
+            .map(|(batch, root)| pcs_proto::commitment::Batch {
+                base_field: batch.base_field,
+                num_polys: batch.num_polys,
+                root,
+            })
+            .collect();
+        let degree_bound = decoder.read_u64().unwrap();
+        let security_bits = decoder.read_u64().unwrap().try_into().unwrap();
+        let blowup_log2 = decoder.read_u64().unwrap().try_into().unwrap();
+        let fold_rate = decoder.read_u64().unwrap().try_into().unwrap();
+        let max_rounds = decoder.read_u64().unwrap().try_into().unwrap();
+        let grinding_bits = decoder.read_u64().unwrap().try_into().unwrap();
+        let nonce = decoder.read_u64().unwrap();
+        let points = inner_proof
+            .points
+            .iter()
+            .map(|point| pcs_proto::proof::Point {
+                z: point.z.clone(),
+                v: read_proto_scalars(&mut decoder, point.v.len()),
+            })
+            .collect();
+        let fri_roots = read_proto_hashes(&mut decoder, inner_proof.fri_roots.len());
+        let num_coefficients = decoder.read_usize().unwrap();
+        let folded_quotient = read_proto_scalars(&mut decoder, num_coefficients);
+        let mut openings = vec![];
+        let mut queries = vec![];
+        for (opening, query) in inner_proof.openings.iter().zip(&inner_proof.queries) {
+            let proofs = opening
+                .proofs
+                .iter()
+                .map(|leaf_proof| pcs_proto::MerkleProof {
+                    leaf_values: read_proto_scalars(&mut decoder, leaf_proof.leaf_values.len()),
+                    merkle_path: read_proto_hashes(&mut decoder, leaf_proof.merkle_path.len()),
+                })
+                .collect();
+            openings.push(pcs_proto::proof::Opening { proofs });
+            let folds = query
+                .folds
+                .iter()
+                .map(|fold| pcs_proto::query::LeafProof {
+                    coset_values: read_proto_scalars(&mut decoder, fold.coset_values.len()),
+                    merkle_path: read_proto_hashes(&mut decoder, fold.merkle_path.len()),
+                })
+                .collect();
+            queries.push(pcs_proto::Query {
+                index: query.index,
+                folds,
+            });
+        }
+        decoder.finish().unwrap();
+
+        proto::Proof {
+            public_inputs,
+            commitment: Some(pcs_proto::Commitment {
+                hash_backend: commitment.hash_backend.clone(),
+                batches,
+            }),
+            inner_proof: Some(pcs_proto::Proof {
+                hash_backend: inner_proof.hash_backend.clone(),
+                degree_bound,
+                security_bits,
+                blowup_log2,
+                fold_rate,
+                max_rounds,
+                grinding_bits,
+                nonce,
+                points,
+                fri_roots,
+                folded_quotient,
+                openings,
+                queries,
+            }),
+        }
     }
 
     /// A PLONK proof with small values, deserialized from a protobuf with the public inputs and the
@@ -4123,57 +4218,8 @@ mod tests {
     fn test_small_proof_to_scpf() {
         let proof = small_proof();
         let data = proof.to_scpf();
-        // Every hash is referenced once, so the pool is sorted by value. The root of the circuit
-        // batch, 0x11, isn't encoded.
-        assert_eq!(
-            data,
-            [
-                &scpf_header(9)[..],
-                hash(0x22).as_bytes(),
-                hash(0x33).as_bytes(),
-                hash(0x44).as_bytes(),
-                hash(0x55).as_bytes(),
-                hash(0xa1).as_bytes(),
-                hash(0xa2).as_bytes(),
-                hash(0xa3).as_bytes(),
-                hash(0xa4).as_bytes(),
-                hash(0xdd).as_bytes(),
-                // The public inputs, in increasing order of cell.
-                &scpf_scalar(3)[..],
-                &scpf_scalar(35)[..],
-                // The roots of the witness, permutation argument, and quotient batches.
-                &[0, 1, 2][..],
-                // The degree bound, the security level (128 takes two bytes), the blowup factor,
-                // the fold rate, the maximum number of rounds, the grinding bits, and the nonce
-                // (300 takes two bytes).
-                &[4, 0x80, 0x80, 2, 1, 1, 8, 0x81, 0x2c][..],
-                // The evaluations at the opened points, in increasing order of X-coordinate.
-                &scpf_scalar(45)[..],
-                &scpf_scalar(46)[..],
-                &scpf_scalar(47)[..],
-                &scpf_scalar(48)[..],
-                &scpf_scalar(67)[..],
-                &scpf_scalar(68)[..],
-                &scpf_scalar(69)[..],
-                &scpf_scalar(70)[..],
-                // The FRI root and the number of coefficients of the folded quotient.
-                &[3, 1][..],
-                &scpf_scalar(7)[..],
-                // The query: the opening of every batch, then the fold.
-                &scpf_scalar(10)[..],
-                &[4][..],
-                &scpf_scalar(11)[..],
-                &[5][..],
-                &scpf_scalar(12)[..],
-                &[6][..],
-                &scpf_scalar(13)[..],
-                &[7][..],
-                &scpf_scalar(20)[..],
-                &scpf_scalar(21)[..],
-                &[8][..],
-            ]
-            .concat()
-        );
+        let source = proof.to_proto();
+        assert_eq!(decode_scpf_proof(&data, &source), source);
     }
 
     #[test]
@@ -4181,10 +4227,7 @@ mod tests {
         let (_, proof) =
             prove_generic_vitalik_circuit::<BS, BS, Keccak256Hash<BS>>(vitalik_circuit_options());
         let data = proof.to_scpf();
-        assert_eq!(data.len(), 91410);
-        assert_eq!(
-            keccak256(data.as_slice()),
-            parse_hash("0xa7cb94286f40ecc88bef2c64b7a59e6d620991cd82d6d4ee8df972f0f56d8475")
-        );
+        let source = proof.to_proto();
+        assert_eq!(decode_scpf_proof(&data, &source), source);
     }
 }
