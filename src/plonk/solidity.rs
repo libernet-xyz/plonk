@@ -625,49 +625,41 @@ impl CompressedCircuit<Scalar, Scalar, Keccak256Hash<Scalar>> {
     /// Generates a Solidity verifier of the proofs of the circuit, for the EVM.
     ///
     /// Only circuits over BlueSky with the Keccak-256 hash backend are supported, because those are
-    /// the ones that `PlonkVerifier` of `@starkom/evm-verifier` can verify.
+    /// the ones that `@starkom/evm-verifier` can verify.
     ///
-    /// Returns the libraries of the verifier. They import each other from their own directory, so
-    /// their files must all be in the same directory, each named after its library with the `.sol`
-    /// extension. `name` is the name of the circuit, which prefixes the names of the libraries, so
-    /// it must be a Solidity identifier.
+    /// The returned vector contains the libraries of the verifier, which internally use
+    /// `@starkom/evm-verifier`. They import each other from their own directory, so all files must
+    /// be placed in the same directory. `name` is the name of the circuit, which prefixes the names
+    /// of the libraries, so it must be a Solidity identifier (PascalCase notation is recommended,
+    /// e.g. `MerkleLookup`).
     ///
     /// The first library is the verifier, `<name>Verifier`. Its file also declares the interface
     /// that dApps call it through, `I<name>Verifier`:
     ///
     /// ```solidity
-    /// function verify(
-    ///   bytes calldata proof
-    /// ) external view returns (uint256[n] memory publicInputs);
+    /// interface I<name>Verifier {
+    ///   function verify(bytes calldata proof) external view returns (uint256[n] memory publicInputs);
+    ///   function circuit() internal pure returns (PlonkCircuit memory result);
+    /// }
     /// ```
     ///
-    /// `proof` is a proof encoded in SCPF (see [`Proof::to_scpf`](super::Proof::to_scpf)). The
-    /// function reverts if the proof is invalid, and returns the values of the n public cells of
-    /// the circuit, sorted like [`Self::public_cells`]. If there are no public cells, it returns
-    /// nothing. The verifier imports `PlonkVerifier` from
-    /// `@starkom/evm-verifier/contracts/PLONK.sol` for all the checks that don't depend on the
-    /// gates of the circuit, and its internal `circuit()` function returns the description of the
-    /// circuit used by `PlonkVerifier`.
+    /// The `verify` function verifies a Starkom proof. The proof is encoded in SCPF, as emitted by
+    /// [`Proof::to_scpf`](super::Proof::to_scpf). The function reverts if the proof is invalid, and
+    /// returns the values of the n public cells of the circuit, sorted like [`Self::public_cells`].
+    /// If there are no public cells it returns nothing.
     ///
-    /// The others are the gate libraries, which evaluate the gate constraint of the circuit.
-    /// `<name>Gates` is an internal library, compiled into the verifier, that builds a table of
-    /// the values read by the monomials of the gate constraint. It passes the table to the
-    /// external gate libraries, `<name>Gates1`, `<name>Gates2`, etc., with `STATICCALL`, and they
-    /// evaluate the monomials.
+    /// The `circuit()` function returns a description of the circuit containing its commitment hash
+    /// and several protocol parameters.
     ///
-    /// The external libraries must be deployed on their own, so that they take no space in the
-    /// code of the dApps: deploy the external gate libraries first, then `<name>Verifier` linked
-    /// to them. dApps link `<name>Verifier` and call it with
-    /// `I<name>Verifier(address(<name>Verifier)).verify(proof)`, which compiles to a `STATICCALL`.
-    /// Calling `<name>Verifier.verify(proof)` would compile to a `DELEGATECALL` instead, which runs
-    /// the verifier with write access to the state of the dApp.
+    /// The other generated libraries are the gate libraries, which evaluate the gate constraints of
+    /// the circuit. They're generated separately because the PLONKish algebraic checks may require
+    /// many operations which typically won't even fit in a single 24 KB smartcontract (as per
+    /// EIP-170), so this code generator automatically splits them across several smartcontract
+    /// libraries.
     ///
-    /// Every external gate library evaluates at most [`Options::max_monomials_per_gate_library`]
-    /// monomials of the gate constraint: check that every library fits in 24,576 bytes after
-    /// compiling them (EIP-170).
+    /// NOTE: the current version of the generated code requires at least Cancun.
     ///
-    /// The generated code uses `MCOPY`, so it needs the Cancun version of the EVM or a later one.
-    /// It isn't formatted.
+    /// The generated code is not formatted.
     pub fn make_solidity_verifier(&self, name: &str, options: &Options) -> Result<Vec<Library>> {
         let mut characters = name.chars();
         let is_identifier = characters
