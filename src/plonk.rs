@@ -1264,8 +1264,7 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
     }
 
     /// Builds a PCS committer with the given options and the circuit batch: the gate selectors, the
-    /// sigma polynomials of the permuted columns, and the circuit area selector, all over the base
-    /// field `F`.
+    /// sigma polynomials, and the circuit area selector, all over the base field `F`.
     ///
     /// The circuit batch doesn't depend on the [proof-specific settings](`ProofOptions`), so
     /// neither does the circuit commitment.
@@ -1336,9 +1335,9 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
     ///
     ///   D_i(X) = W_i(X) + beta * sigma_i(X) + gamma
     ///
-    /// where `sigma_i` is the [sigma polynomial](Self::sigma) of the i-th column (note that the
-    /// powers of the multiplicative generator are premultiplied in all sigma polynomials so that we
-    /// can spare a few multiplications here).
+    /// where `sigma_i` is the i-th [sigma column](Self::sigma) (note that the powers of the
+    /// multiplicative generator are premultiplied in all sigma polynomials so that we can spare a
+    /// few multiplications here).
     ///
     /// The full numerator and denominator products are, respectively:
     ///
@@ -1358,14 +1357,16 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
     ///
     /// (`FFT^-1` is the inverse Fourier Transform, as implemented in [`Polynomial::encode2`].)
     ///
-    /// Only the [permuted columns](`Self::permuted_columns`) get a helper, and all the products and
-    /// sums run over them only. The sigma polynomial of any other column `i` would be the identity
-    /// `g^i * X`, making `N_i` and `D_i` coincide and `h_i` vanish on the whole domain, so leaving
-    /// the column out changes no sum. This is sound as long as the verifier takes the permuted
-    /// columns from the circuit and not from the proof.
+    /// Since the numerator and denominator of any column that is not involved in the permutation
+    /// argument (ie. doesn't have any copy constraints) are trivially identical, we only commit the
+    /// sigma and helper polynomials of the [permuted columns](`Self::permuted_columns`).
+    /// Non-permuted columns contribute with a factor of 1 to the PLONK running product, which means
+    /// they contribute with 0 to the LogUp running sum; for this reason their sigma and LogUp
+    /// helper polynomials they are never even taken into account by the algebraic check of the
+    /// permutation argument.
     ///
-    /// Since `1 / N - 1 / D = (D - N) / (N * D)`, the helpers are authenticated by the following
-    /// constraint:
+    /// In general `1 / N - 1 / D = (D - N) / (N * D)`, so the helpers are authenticated by the
+    /// following constraint:
     ///
     ///   h_i(X) * N_i(X) * D_i(X) + N_i(X) - D_i(X) = 0 mod H
     ///
