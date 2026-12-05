@@ -1124,22 +1124,11 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
 
     /// Makes an empty [`Witness`] objects suitable for use with this circuit.
     pub fn make_witness(&self) -> Witness<F> {
-        let rotations = self.gates.iter().flat_map(|(constraint, _)| {
-            constraint
-                .get_free_variables()
-                .iter()
-                .map(Variable::rotation)
-                .collect::<BTreeSet<isize>>()
-        });
-        let degree_bound = padded_circuit_size::<F, G>(
+        Witness::new(
             self.num_rows,
-            self.pcs_config.security_bits,
-            self.pcs_config.blowup_log2,
-            self.pcs_config.grinding_bits,
-            self.blinded,
-            rotations,
-        );
-        Witness::new(self.num_rows, self.num_columns, degree_bound)
+            self.num_columns,
+            self.pcs_config.degree_bound,
+        )
     }
 
     /// Performs various checks to verify that the provided `witness` is compatible with this
@@ -3741,6 +3730,26 @@ mod tests {
         // The gate spans columns 0 to 2, so its last column wraps around to 1.
         proto.gates[1].instances[0].column_index = u64::MAX;
         assert!(CompressedCircuit::<BS, BS, Sha2Hash<BS>>::from_proto(&proto).is_err());
+    }
+
+    #[test]
+    fn test_decoded_circuit_with_extra_blinding_rows_is_provable() {
+        let circuit = build_vitalik_circuit_with_options(CircuitOptions {
+            grinding_bits: 0,
+            blind: true,
+            ..vitalik_circuit_options()
+        });
+        let mut proto = circuit.to_proto();
+        // 8 grinding bits save 8 queries and 8 blinding rows, so 128 rows would be enough, but the
+        // circuit keeps its 256.
+        proto.pcs_config.as_mut().unwrap().grinding_bits = 8;
+        let circuit = Circuit::<BS, BS>::from_proto(&proto).unwrap();
+        let witness = make_vitalik_witness(&circuit);
+        let proof = circuit
+            .prove::<Sha2Hash<BS>>(witness, &circuit.default_proof_options())
+            .unwrap();
+        assert_eq!(circuit.pcs_config().degree_bound, 256);
+        assert!(circuit.verify(&proof).is_ok());
     }
 
     #[test]
