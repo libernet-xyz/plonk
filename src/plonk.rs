@@ -1358,8 +1358,8 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
     ///   [log(D(X))]' = Sum(1 / (W_i(X) + beta * sigma_i(X) + gamma))
     ///
     /// Rather than committing one helper column per fraction we pair the numerator and the
-    /// denominator of every witness column, so that a single helper column per witness column
-    /// interpolates the difference of the two rational values materialized at every row:
+    /// denominator of every column, so that a single helper column per column interpolates the
+    /// difference of the two rational values materialized at every row:
     ///
     ///   h_i(X) = FFT^-1(1 / N_i(X) - 1 / D_i(X))
     ///
@@ -1368,10 +1368,10 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
     /// Since the numerator and denominator of any column that is not involved in the permutation
     /// argument (ie. doesn't have any copy constraints) are trivially identical, we only commit the
     /// sigma and helper polynomials of the [permuted columns](`Self::permuted_columns`).
-    /// Non-permuted columns contribute with a factor of 1 to the PLONK running product, which means
-    /// they contribute with 0 to the LogUp running sum; for this reason their sigma and LogUp
-    /// helper polynomials they are never even taken into account by the algebraic check of the
-    /// permutation argument.
+    /// Non-permuted columns contribute a factor of 1 to the PLONK running product, which means they
+    /// contribute 0 to the LogUp running sum; for this reason their sigma and LogUp helper
+    /// polynomials are never even taken into account by the algebraic check of the permutation
+    /// argument.
     ///
     /// In general `1 / N - 1 / D = (D - N) / (N * D)`, so the helpers are authenticated by the
     /// following constraint:
@@ -1425,7 +1425,7 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         let circuit_area_selector = Self::embed_polynomial(&self.circuit_area_selector);
 
         // Helper columns are initially stored in these two flat arrays, expressed in the value
-        // domain and laid out in column-major order, one column for every column involved in ther
+        // domain and laid out in column-major order, one column for every column involved in the
         // permutation argument. Later on they're converted to individual column polynomials.
         let num_permuted_columns = self.permuted_columns.len();
         let mut numerator_table = vec![G::ZERO; num_permuted_columns * degree_bound];
