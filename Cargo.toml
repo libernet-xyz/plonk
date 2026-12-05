@@ -1,12 +1,12 @@
 [package]
 name = "starkom-plonk"
-version = "12.1.0"
+version = "13.0.0"
 description = "The PLONK arithmetization scheme used in Starkom."
 license = "Apache-2.0"
 repository = "https://github.com/libernet-xyz/plonk.git"
 readme = "README.md"
 edition = "2024"
-links = "starkom-plonk-v12"
+links = "starkom-plonk-v13"
 
 [package.metadata.docs.rs]
 all-features = true

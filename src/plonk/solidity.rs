@@ -349,7 +349,8 @@ struct EvaluationLayout {
     rotations: Vec<isize>,
 
     /// The index of the first witness column among the evaluations at every point. The gate
-    /// selectors come first.
+    /// selectors, the sigma polynomials of the permuted columns, and the circuit area selector
+    /// come first.
     witness_offset: usize,
 }
 
@@ -760,6 +761,13 @@ library {library_name} {{
             .enumerate()
             .map(|(i, rotation)| format!("    result.rotations[{i}] = {rotation};\n"))
             .collect();
+        let num_permuted_columns = self.permuted_columns.len();
+        let permuted_column_assignments: String = self
+            .permuted_columns
+            .iter()
+            .enumerate()
+            .map(|(i, column)| format!("    result.permutedColumns[{i}] = {column};\n"))
+            .collect();
         let num_public_cells = self.public_cells.len();
         let public_cell_assignments: String = self
             .public_cells
@@ -785,7 +793,8 @@ library {library_name} {{
     }});
     result.numRows = {num_rows};
     result.numColumns = {num_columns};
-    result.numGateSelectors = {num_gate_selectors};
+    result.permutedColumns = new uint256[]({num_permuted_columns});
+{permuted_column_assignments}    result.numGateSelectors = {num_gate_selectors};
     result.numQuotientChunks = {num_quotient_chunks};
     result.blinded = {blinded};
     result.rotations = new int256[]({num_rotations});
@@ -862,7 +871,7 @@ impl<G: PrimeField256, H: Hasher<G>> CompressedCircuit<G, G, H> {
             rotations: get_rotation_set(self.gates.iter().map(|(constraint, _)| constraint))
                 .into_iter()
                 .collect(),
-            witness_offset: num_gate_selectors + num_columns + 1,
+            witness_offset: num_gate_selectors + self.permuted_columns.len() + 1,
         };
 
         let gate_constraint = FlatGateConstraint::new(&self.gates, &layout.rotations, num_columns)?;
