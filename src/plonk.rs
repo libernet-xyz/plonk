@@ -215,31 +215,6 @@ fn pcs_config_from_proto<F: Field>(proto: &proto::PcsConfig) -> Result<pcs::Opti
     Ok(config)
 }
 
-/// Loads the [permuted columns](`Circuit::permuted_columns`) of a circuit with `num_columns`
-/// witness columns from their protobuf encoding, checking that they're valid column indices in
-/// strictly increasing order.
-fn load_permuted_columns(proto: &[u64], num_columns: usize) -> Result<Vec<usize>> {
-    let mut permuted_columns: Vec<usize> = Vec::with_capacity(proto.len());
-    for &column in proto {
-        let column = usize::try_from(column)?;
-        if column >= num_columns {
-            return Err(anyhow!(
-                "invalid permuted column {column} (the circuit has {num_columns} columns)"
-            ));
-        }
-        if permuted_columns
-            .last()
-            .is_some_and(|&previous| previous >= column)
-        {
-            return Err(anyhow!(
-                "the permuted columns must be in strictly increasing order"
-            ));
-        }
-        permuted_columns.push(column);
-    }
-    Ok(permuted_columns)
-}
-
 /// Circuit compilation options.
 ///
 /// The FRI settings of the underlying PCS aren't part of a circuit, because they don't affect it:
@@ -2010,7 +1985,21 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         }
 
         let num_columns = proto.num_columns as usize;
-        let permuted_columns = load_permuted_columns(&proto.permuted_columns, num_columns)?;
+        let permuted_columns: Vec<usize> = proto
+            .permuted_columns
+            .iter()
+            .map(|&column| {
+                let column = usize::try_from(column)?;
+                if column >= num_columns {
+                    return Err(anyhow!(
+                        "invalid permuted column {column} (the circuit has {num_columns} columns)"
+                    ));
+                }
+                Ok(column)
+            })
+            .collect::<Result<BTreeSet<usize>>>()?
+            .into_iter()
+            .collect();
 
         let pcs_config = match &proto.pcs_config {
             Some(proto) => pcs_config_from_proto::<G>(proto),
@@ -2665,7 +2654,21 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
 
         let num_rows = proto.num_rows as usize;
         let num_columns = proto.num_columns as usize;
-        let permuted_columns = load_permuted_columns(&proto.permuted_columns, num_columns)?;
+        let permuted_columns: Vec<usize> = proto
+            .permuted_columns
+            .iter()
+            .map(|&column| {
+                let column = usize::try_from(column)?;
+                if column >= num_columns {
+                    return Err(anyhow!(
+                        "invalid permuted column {column} (the circuit has {num_columns} columns)"
+                    ));
+                }
+                Ok(column)
+            })
+            .collect::<Result<BTreeSet<usize>>>()?
+            .into_iter()
+            .collect();
 
         let pcs_config = match &proto.pcs_config {
             Some(proto) => pcs_config_from_proto::<G>(proto),
@@ -4298,10 +4301,41 @@ mod tests {
 
     #[test]
     fn test_invalid_permuted_columns_are_rejected() {
-        // Two columns each, so that the sigma table has the expected size.
-        test_invalid_permuted_columns_are_rejected_impl(vec![3, 1]);
-        test_invalid_permuted_columns_are_rejected_impl(vec![1, 1]);
+        // Two distinct columns each, so that the sigma table has the expected size.
         test_invalid_permuted_columns_are_rejected_impl(vec![1, 4]);
+        test_invalid_permuted_columns_are_rejected_impl(vec![4, 3]);
+        test_invalid_permuted_columns_are_rejected_impl(vec![1, u64::MAX]);
+    }
+
+    /// Checks that both [`Circuit::from_proto`] and [`CompressedCircuit::from_proto`] accept the
+    /// given encoding of the permuted columns `[1, 3]` of the circuit of
+    /// [`build_partially_permuted_circuit`], and that its proofs verify against both.
+    fn test_lenient_permuted_columns_impl(permuted_columns: Vec<u64>) {
+        let circuit = build_partially_permuted_circuit::<BS, BS>(vitalik_circuit_options());
+        let proof = circuit
+            .prove::<Sha2Hash<BS>>(
+                make_partially_permuted_witness(&circuit),
+                &circuit.default_proof_options(),
+            )
+            .unwrap();
+        let mut proto = circuit.to_proto();
+        proto.permuted_columns = permuted_columns.clone();
+        let mut compressed_proto = circuit.to_compressed::<Sha2Hash<BS>>().to_proto();
+        compressed_proto.permuted_columns = permuted_columns;
+        let circuit = Circuit::<BS, BS>::from_proto(&proto).unwrap();
+        let compressed_circuit =
+            CompressedCircuit::<BS, BS, Sha2Hash<BS>>::from_proto(&compressed_proto).unwrap();
+        assert_eq!(circuit.permuted_columns(), [1, 3]);
+        assert_eq!(compressed_circuit.permuted_columns(), [1, 3]);
+        assert!(circuit.verify(&proof).is_ok());
+        assert!(compressed_circuit.verify(&proof).is_ok());
+    }
+
+    #[test]
+    fn test_lenient_permuted_columns() {
+        test_lenient_permuted_columns_impl(vec![3, 1]);
+        test_lenient_permuted_columns_impl(vec![1, 1, 3]);
+        test_lenient_permuted_columns_impl(vec![3, 1, 3, 1]);
     }
 
     /// Checks that a proof of the circuit of [`build_partially_permuted_circuit`] doesn't verify
