@@ -631,6 +631,9 @@ impl<F: Field, G: Field256<BaseField = F>> CircuitBuilder<F, G> {
     /// This method drops any previously provided lists, so if it's called multiple times only the
     /// list provided in the last call is used.
     ///
+    /// Like gates and copy constraints, the public cells extend the circuit: [`Self::build`] makes
+    /// sure that the circuit has enough rows and columns to contain all of them.
+    ///
     /// Ideally you should call this method only once after adding all gates, right before
     /// [`Self::build`].
     pub fn declare_public_cells<I: IntoIterator<Item = Cell>>(&mut self, cells: I) {
@@ -694,6 +697,11 @@ impl<F: Field, G: Field256<BaseField = F>> CircuitBuilder<F, G> {
 
     /// Compiles the circuit built so far into a [`Circuit`] object.
     pub fn build(mut self, options: CircuitOptions) -> Result<Circuit<F, G>> {
+        for cell in &self.public_cells {
+            self.num_rows = std::cmp::max(self.num_rows, cell.row() + 1);
+            self.num_columns = std::cmp::max(self.num_columns, cell.column() + 1);
+        }
+
         if options.canonicalize_constraints {
             let mut old_gates: BTreeMap<Constraint<F>, Vec<Cell>> = BTreeMap::default();
             std::mem::swap(&mut self.gates, &mut old_gates);
@@ -952,7 +960,7 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> Proof<F, G, H> {
             .iter()
             .map(|input| {
                 Ok((
-                    Cell::new(input.row as usize, input.column as usize),
+                    Cell::new(usize::try_from(input.row)?, usize::try_from(input.column)?),
                     utils::load_scalar(input.value.as_slice())?,
                 ))
             })
@@ -1976,12 +1984,12 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
 
     /// Deserializes a circuit from a [`Circuit`](`proto::Circuit`) protobuf.
     pub fn from_proto(proto: &proto::Circuit) -> Result<Self> {
-        let num_rows = proto.num_rows as usize;
+        let num_rows = usize::try_from(proto.num_rows)?;
         if num_rows < 1 {
             return Err(anyhow!("circuits must have at least one row"));
         }
 
-        let num_columns = proto.num_columns as usize;
+        let num_columns = usize::try_from(proto.num_columns)?;
         let permuted_columns: Vec<usize> = proto
             .permuted_columns
             .iter()
@@ -2047,14 +2055,18 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
                     gate.instances
                         .iter()
                         .map(|instance| {
-                            let column_index = instance.column_index as usize;
-                            if column_index + max_column_index >= num_columns {
+                            let column_index = usize::try_from(instance.column_index)?;
+                            if column_index
+                                .checked_add(max_column_index)
+                                .is_none_or(|last_column| last_column >= num_columns)
+                            {
                                 return Err(anyhow!(
-                                    "invalid gate placement: column {} overflows",
-                                    column_index + max_column_index
+                                    "invalid gate placement: column {} + {} overflows",
+                                    column_index,
+                                    max_column_index
                                 ));
                             }
-                            let selector_index = instance.selector_index as usize;
+                            let selector_index = usize::try_from(instance.selector_index)?;
                             if selector_index >= selectors.len() {
                                 return Err(anyhow!(
                                     "invalid selector index {} in gate instance",
@@ -2123,8 +2135,8 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
             .public_cells
             .iter()
             .map(|cell| {
-                let row_index = cell.row_index as usize;
-                let column_index = cell.column_index as usize;
+                let row_index = usize::try_from(cell.row_index)?;
+                let column_index = usize::try_from(cell.column_index)?;
                 if row_index < num_rows && column_index < num_columns {
                     Ok(Cell::new(row_index, column_index))
                 } else {
@@ -2671,8 +2683,8 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
             None => Err(anyhow!("hash backend not specified")),
         }?;
 
-        let num_rows = proto.num_rows as usize;
-        let num_columns = proto.num_columns as usize;
+        let num_rows = usize::try_from(proto.num_rows)?;
+        let num_columns = usize::try_from(proto.num_columns)?;
         let permuted_columns: Vec<usize> = proto
             .permuted_columns
             .iter()
@@ -2717,14 +2729,18 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
                     gate.instances
                         .iter()
                         .map(|instance| {
-                            let column_index = instance.column_index as usize;
-                            if column_index + max_column_index >= num_columns {
+                            let column_index = usize::try_from(instance.column_index)?;
+                            if column_index
+                                .checked_add(max_column_index)
+                                .is_none_or(|last_column| last_column >= num_columns)
+                            {
                                 return Err(anyhow!(
-                                    "invalid gate placement: column {} overflows",
-                                    column_index + max_column_index
+                                    "invalid gate placement: column {} + {} overflows",
+                                    column_index,
+                                    max_column_index
                                 ));
                             }
-                            let selector_index = instance.selector_index as usize;
+                            let selector_index = usize::try_from(instance.selector_index)?;
                             Ok(GateInstance {
                                 column_index,
                                 selector_index,
@@ -2743,8 +2759,8 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
             .public_cells
             .iter()
             .map(|cell| {
-                let row_index = cell.row_index as usize;
-                let column_index = cell.column_index as usize;
+                let row_index = usize::try_from(cell.row_index)?;
+                let column_index = usize::try_from(cell.column_index)?;
                 if row_index < num_rows && column_index < num_columns {
                     Ok(Cell::new(row_index, column_index))
                 } else {
@@ -3711,6 +3727,23 @@ mod tests {
     }
 
     #[test]
+    fn test_wrapping_gate_placement_is_rejected() {
+        let mut proto = build_vitalik_circuit().to_proto();
+        // The gate spans columns 0 to 2, so its last column wraps around to 1.
+        proto.gates[1].instances[0].column_index = u64::MAX;
+        assert!(Circuit::<BS, BS>::from_proto(&proto).is_err());
+    }
+
+    #[test]
+    fn test_wrapping_compressed_gate_placement_is_rejected() {
+        let (circuit, _) = prove_vitalik_circuit();
+        let mut proto = circuit.to_proto();
+        // The gate spans columns 0 to 2, so its last column wraps around to 1.
+        proto.gates[1].instances[0].column_index = u64::MAX;
+        assert!(CompressedCircuit::<BS, BS, Sha2Hash<BS>>::from_proto(&proto).is_err());
+    }
+
+    #[test]
     fn test_sparse_selector_indices_are_rejected() {
         let (circuit, proof) = prove_vitalik_circuit();
         let mut proto = circuit.to_proto();
@@ -4342,6 +4375,40 @@ mod tests {
     fn test_circuit_without_copy_constraints() {
         test_circuit_without_copy_constraints_impl(false);
         test_circuit_without_copy_constraints_impl(true);
+    }
+
+    #[test]
+    fn test_public_cells_extend_the_circuit() {
+        let mut builder = CircuitBuilder::<BS, BS>::default();
+        builder.add_gate(0, var(0) * var(1) - var(2));
+        builder.declare_public_cells([cell(0, 2), cell(3, 5)]);
+        let circuit = builder.build(vitalik_circuit_options()).unwrap();
+        let mut witness = circuit.make_witness();
+        witness.set(cell(0, 0), from_const(3));
+        witness.set(cell(0, 1), from_const(4));
+        witness.set(cell(0, 2), from_const(12));
+        witness.set(cell(3, 5), from_const(56));
+        let proof = circuit
+            .prove::<Sha2Hash<BS>>(witness, &circuit.default_proof_options())
+            .unwrap();
+        let public_inputs = circuit.verify(&proof).unwrap();
+        assert_eq!(circuit.num_rows(), 4);
+        assert_eq!(circuit.num_columns(), 6);
+        assert!(Circuit::<BS, BS>::from_proto(&circuit.to_proto()).is_ok());
+        assert_eq!(public_inputs.len(), 2);
+        assert_eq!(public_inputs[&cell(0, 2)], from_const(12));
+        assert_eq!(public_inputs[&cell(3, 5)], from_const(56));
+    }
+
+    #[test]
+    fn test_only_the_last_public_cells_extend_the_circuit() {
+        let mut builder = CircuitBuilder::<BS, BS>::default();
+        builder.add_gate(0, var(0) * var(1) - var(2));
+        builder.declare_public_cells([cell(3, 5)]);
+        builder.declare_public_cells([cell(0, 2)]);
+        let circuit = builder.build(vitalik_circuit_options()).unwrap();
+        assert_eq!(circuit.num_rows(), 1);
+        assert_eq!(circuit.num_columns(), 3);
     }
 
     #[test]

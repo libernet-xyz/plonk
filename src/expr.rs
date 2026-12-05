@@ -647,8 +647,16 @@ impl<F: Field> Constraint<F> {
                             .map(|power| match &power.variable {
                                 Some(variable) => Ok((
                                     Variable {
-                                        column_index: variable.column_index as usize,
-                                        rotation: variable.rotation as isize,
+                                        column_index: usize::try_from(variable.column_index)
+                                            .map_err(|_| {
+                                                anyhow!(
+                                                    "invalid column index {}",
+                                                    variable.column_index
+                                                )
+                                            })?,
+                                        rotation: isize::try_from(variable.rotation).map_err(
+                                            |_| anyhow!("invalid rotation {}", variable.rotation),
+                                        )?,
                                     },
                                     isize::try_from(power.exponent).map_err(|_| {
                                         anyhow!("invalid exponent {}", power.exponent)
