@@ -2070,7 +2070,7 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
             })
             .collect::<Result<_>>()?;
 
-        if proto.sigma_table.len() != permuted_columns.len() * degree_bound {
+        if permuted_columns.len().checked_mul(degree_bound) != Some(proto.sigma_table.len()) {
             return Err(anyhow!(
                 "invalid sigma table size {} (want {} columns of {} values)",
                 proto.sigma_table.len(),
@@ -3636,6 +3636,24 @@ mod tests {
         proto.sigma_table.pop();
         let error = Circuit::<BS, BS>::from_proto(&proto).unwrap_err();
         assert!(error.to_string().contains("invalid sigma table size"));
+    }
+
+    #[test]
+    fn test_oversized_sigma_table_is_rejected() {
+        let mut proto = build_vitalik_circuit().to_proto();
+        proto.sigma_table.push(proto.sigma_table[0].clone());
+        assert!(Circuit::<BS, BS>::from_proto(&proto).is_err());
+    }
+
+    #[test]
+    fn test_overflowing_sigma_table_size_is_rejected() {
+        let mut proto = build_vitalik_circuit().to_proto();
+        // 8 columns of 2^61 values wrap around to 0 in a 64-bit `usize`.
+        proto.num_columns = 8;
+        proto.permuted_columns = (0..8).collect();
+        proto.pcs_config.as_mut().unwrap().degree_bound = 1 << 61;
+        proto.sigma_table.clear();
+        assert!(Circuit::<BS, BS>::from_proto(&proto).is_err());
     }
 
     #[test]
