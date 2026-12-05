@@ -130,7 +130,7 @@ pub(crate) struct Partitioner {
     /// Next available node ID.
     next_id: usize,
 
-    /// Keys are incremental node IDs, values are nodes.
+    /// Keys are incremental node IDs, values are nodes (expressed as sets of interconnected cells).
     nodes: BTreeMap<usize, BTreeSet<Cell>>,
 
     /// Keys are cells, values are the ID of the node that cell belongs to.

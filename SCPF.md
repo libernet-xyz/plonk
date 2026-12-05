@@ -61,8 +61,7 @@ Everything else is derived by the verifier, mostly from the circuit (see `Compre
   the circuit batch is the commitment of the circuit, so it's not encoded. The number of polynomials
   of every batch is:
   - circuit: one gate selector for every distinct selector index of the circuit, one sigma
-    polynomial for every permuted column (see `CompressedCircuit::permuted_columns`), and the
-    circuit area selector;
+    polynomial for every permuted column, and the circuit area selector;
   - witness: one polynomial for every column (witness randomizers are never needed over a prime
     field);
   - permutation argument: the accumulator and one helper for every permuted column;

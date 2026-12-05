@@ -728,7 +728,6 @@ impl<F: Field, G: Field256<BaseField = F>> CircuitBuilder<F, G> {
 
         let (gates, selectors) = Self::build_gates_and_selectors(&self, degree_bound);
 
-        // A node with a single cell, e.g. one connected to itself, has no copy constraints.
         let nodes: Vec<&BTreeSet<Cell>> = self
             .partitioner
             .iter_nodes()
@@ -914,10 +913,9 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> Proof<F, G, H> {
 
     /// Returns the number of committed polynomials.
     ///
-    /// These include the circuit selectors, the sigma polynomials of the permuted columns, the
-    /// circuit area selector, the witness columns, the witness randomizers, the permutation
-    /// argument accumulator, the LogUp helpers of the permuted columns, the chunks of the grand
-    /// quotient, and the FRI randomizer.
+    /// These include the circuit selectors, the sigma polynomials, the circuit area selector, the
+    /// witness columns, the witness randomizers, the permutation argument accumulator, the LogUp
+    /// helpers, the chunks of the grand quotient, and the FRI randomizer.
     pub fn num_polys(&self) -> usize {
         self.commitment.num_polys()
     }
@@ -1013,7 +1011,7 @@ pub struct Circuit<F: Field, G: Field256<BaseField = F>> {
     /// Number of witness columns.
     num_columns: usize,
 
-    /// The [permuted columns](`Self::permuted_columns`), in strictly increasing order.
+    /// Indices of the [permuted columns](`Self::permuted_columns`), in strictly increasing order.
     permuted_columns: Vec<usize>,
 
     /// Whether or not the circuit is blinded (see [`CircuitOptions::blind`]).
@@ -1065,15 +1063,6 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         self.num_columns
     }
 
-    /// Returns the indices of the permuted columns, i.e. the witness columns with at least one copy
-    /// constraint, in strictly increasing order.
-    ///
-    /// Only these columns take part in the permutation argument: each of them has a sigma
-    /// polynomial in the circuit batch and a LogUp helper in the proofs.
-    pub fn permuted_columns(&self) -> &[usize] {
-        self.permuted_columns.as_slice()
-    }
-
     pub fn is_blinded(&self) -> bool {
         self.blinded
     }
@@ -1102,6 +1091,15 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
             .iter()
             .map(|(_, instances)| instances.len())
             .sum()
+    }
+
+    /// Returns the indices of the permuted columns, i.e. the witness columns with at least one copy
+    /// constraint, in strictly increasing order.
+    ///
+    /// Only these columns take part in the permutation argument: each of them has a sigma
+    /// polynomial in the circuit batch and a LogUp helper in the proofs.
+    pub fn permuted_columns(&self) -> &[usize] {
+        self.permuted_columns.as_slice()
     }
 
     pub fn public_cells(&self) -> &BTreeSet<Cell> {
