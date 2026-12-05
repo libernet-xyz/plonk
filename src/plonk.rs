@@ -780,7 +780,6 @@ impl<F: Field, G: Field256<BaseField = F>> CircuitBuilder<F, G> {
         Ok(Circuit {
             num_rows: self.num_rows,
             num_columns: self.num_columns,
-            permuted_columns,
             pcs_config: pcs::Options {
                 degree_bound,
                 security_bits: options.security_bits,
@@ -794,6 +793,7 @@ impl<F: Field, G: Field256<BaseField = F>> CircuitBuilder<F, G> {
             blinded: options.blind,
             selectors,
             gates,
+            permuted_columns,
             sigma,
             sigma_values,
             circuit_area_selector: make_circuit_area_selector(self.num_rows, degree_bound),
@@ -1011,9 +1011,6 @@ pub struct Circuit<F: Field, G: Field256<BaseField = F>> {
     /// Number of witness columns.
     num_columns: usize,
 
-    /// Indices of the [permuted columns](`Self::permuted_columns`), in strictly increasing order.
-    permuted_columns: Vec<usize>,
-
     /// Whether or not the circuit is blinded (see [`CircuitOptions::blind`]).
     blinded: bool,
 
@@ -1032,6 +1029,9 @@ pub struct Circuit<F: Field, G: Field256<BaseField = F>> {
     /// Gates used in the circuit: the first component of each pair is the gate constraint and the
     /// second component is the set of instances of that gate across the circuit.
     gates: BTreeMap<Constraint<F>, BTreeSet<GateInstance>>,
+
+    /// Indices of the [permuted columns](`Self::permuted_columns`), in strictly increasing order.
+    permuted_columns: Vec<usize>,
 
     /// Sigma polynomials of the permutation argument, one for every
     /// [permuted column](`Self::permuted_columns`), in the same order.
@@ -1879,7 +1879,6 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         CompressedCircuit {
             num_rows: self.num_rows,
             num_columns: self.num_columns,
-            permuted_columns: self.permuted_columns,
             blinded: self.blinded,
             pcs_config: self.pcs_config,
             gates: self
@@ -1887,6 +1886,7 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
                 .into_iter()
                 .map(|(constraint, instances)| (constraint, instances.into_iter().collect()))
                 .collect(),
+            permuted_columns: self.permuted_columns,
             public_cells: self.public_cells,
             circuit_commitment: committer.root_hash(COMMIT_INDEX_CIRCUIT),
             _data: PhantomData,
@@ -1898,7 +1898,6 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         CompressedCircuit {
             num_rows: self.num_rows,
             num_columns: self.num_columns,
-            permuted_columns: self.permuted_columns.clone(),
             blinded: self.blinded,
             pcs_config: self.pcs_config,
             gates: self
@@ -1908,6 +1907,7 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
                     (constraint.clone(), instances.iter().cloned().collect())
                 })
                 .collect(),
+            permuted_columns: self.permuted_columns.clone(),
             public_cells: self.public_cells.clone(),
             circuit_commitment: committer.root_hash(COMMIT_INDEX_CIRCUIT),
             _data: Default::default(),
@@ -1925,11 +1925,6 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         proto::Circuit {
             num_rows: self.num_rows as u64,
             num_columns: self.num_columns as u64,
-            permuted_columns: self
-                .permuted_columns
-                .iter()
-                .map(|&column| column as u64)
-                .collect(),
             blinded: self.blinded,
             pcs_config: Some(pcs_config_to_proto(&self.pcs_config)),
             selectors: self
@@ -1957,6 +1952,11 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
                         })
                         .collect(),
                 })
+                .collect(),
+            permuted_columns: self
+                .permuted_columns
+                .iter()
+                .map(|&column| column as u64)
                 .collect(),
             sigma_table: self
                 .sigma_values
@@ -2140,11 +2140,11 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         Ok(Self {
             num_rows,
             num_columns,
-            permuted_columns,
             blinded: proto.blinded,
             pcs_config,
             selectors,
             gates,
+            permuted_columns,
             sigma,
             sigma_values,
             circuit_area_selector: make_circuit_area_selector(num_rows, degree_bound),
@@ -2169,9 +2169,6 @@ pub struct CompressedCircuit<F: Field, G: Field256<BaseField = F>, H: Hasher<G>>
     /// Number of witness columns.
     num_columns: usize,
 
-    /// The [permuted columns](`Circuit::permuted_columns`), in strictly increasing order.
-    permuted_columns: Vec<usize>,
-
     /// Whether or not the circuit is blinded (see [`CircuitOptions::blind`]).
     blinded: bool,
 
@@ -2181,6 +2178,9 @@ pub struct CompressedCircuit<F: Field, G: Field256<BaseField = F>, H: Hasher<G>>
     /// Gates used in the circuit: the first component of each pair is the gate constraint and the
     /// second component is the set of instances of that gate across the circuit.
     gates: Vec<(Constraint<F>, Vec<GateInstance>)>,
+
+    /// The [permuted columns](`Circuit::permuted_columns`), in strictly increasing order.
+    permuted_columns: Vec<usize>,
 
     /// List of witness cells that are revealed in the proofs.
     public_cells: BTreeSet<Cell>,
@@ -2621,11 +2621,6 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
             hash_backend: Some(prost_types::Any::from_msg(&H::ProtoTag::default()).unwrap()),
             num_rows: self.num_rows as u64,
             num_columns: self.num_columns as u64,
-            permuted_columns: self
-                .permuted_columns
-                .iter()
-                .map(|&column| column as u64)
-                .collect(),
             blinded: self.blinded,
             pcs_config: Some(pcs_config_to_proto(&self.pcs_config)),
             gates: self
@@ -2641,6 +2636,11 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
                         })
                         .collect(),
                 })
+                .collect(),
+            permuted_columns: self
+                .permuted_columns
+                .iter()
+                .map(|&column| column as u64)
                 .collect(),
             public_cells: self
                 .public_cells
@@ -2760,10 +2760,10 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
         Ok(Self {
             num_rows,
             num_columns,
-            permuted_columns,
             blinded: proto.blinded,
             pcs_config,
             gates,
+            permuted_columns,
             public_cells,
             circuit_commitment: utils::load_hash(proto.circuit_commitment.as_slice())?,
             _data: PhantomData,
@@ -3648,8 +3648,8 @@ mod tests {
         let mut proto = build_vitalik_circuit().to_proto();
         // 8 columns of 2^61 values wrap around to 0 in a 64-bit `usize`.
         proto.num_columns = 8;
-        proto.permuted_columns = (0..8).collect();
         proto.pcs_config.as_mut().unwrap().degree_bound = 1 << 61;
+        proto.permuted_columns = (0..8).collect();
         proto.sigma_table.clear();
         assert!(Circuit::<BS, BS>::from_proto(&proto).is_err());
     }

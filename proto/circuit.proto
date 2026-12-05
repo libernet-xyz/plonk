@@ -128,30 +128,30 @@ message Circuit {
   // Number of witness columns.
   uint64 num_columns = 2;
 
-  // List of indices of the permuted witness columns, i.e. those with at least one copy constraint.
-  //
-  // Only these columns take part in the permutation argument. Each of them has a sigma polynomial
-  // in the circuit batch and a LogUp helper in the proofs. The sigma polynomial of any other column
-  // would be the identity, and its helper would vanish on the whole circuit area.
-  repeated uint64 permuted_columns = 3;
-
   // Whether or not the circuit is blinded.
   //
   // This is relevant because it changes the number of committed polynomials, the verification
   // algorithm, and the shape of all proofs.
-  bool blinded = 4;
+  bool blinded = 3;
 
   // Configuration parameters for the underlying PCS.
-  PcsConfig pcs_config = 5;
+  PcsConfig pcs_config = 4;
 
   // Gate selectors used in the circuit.
   //
   // `Gate` instances refer to selectors in this pool to determine which rows each instance
   // activates on.
-  repeated RowSelector selectors = 6;
+  repeated RowSelector selectors = 5;
 
   // Gates used in the circuit.
-  repeated Gate gates = 7;
+  repeated Gate gates = 6;
+
+  // List of indices of the permuted witness columns, i.e. those with at least one copy constraint.
+  //
+  // Only these columns take part in the permutation argument. Each of them has a sigma polynomial
+  // in the circuit batch and a LogUp helper in the proofs. The sigma polynomial of any other column
+  // would be the identity, and its helper would vanish on the whole circuit area.
+  repeated uint64 permuted_columns = 7;
 
   // Sigma polynomials of the permutation argument, expressed on the value domain.
   //
@@ -194,20 +194,20 @@ message CompressedCircuit {
   // Number of witness columns.
   uint64 num_columns = 3;
 
-  // List of indices of the permuted witness columns, i.e. those with at least one copy constraint.
-  repeated uint64 permuted_columns = 4;
-
   // Whether or not the circuit is blinded.
   //
   // This is relevant because it changes the number of committed polynomials, the verification
   // algorithm, and the shape of all proofs.
-  bool blinded = 5;
+  bool blinded = 4;
 
   // Configuration parameters for the underlying PCS.
-  PcsConfig pcs_config = 6;
+  PcsConfig pcs_config = 5;
 
   // Gates used in the circuit.
-  repeated Gate gates = 7;
+  repeated Gate gates = 6;
+
+  // List of indices of the permuted witness columns, i.e. those with at least one copy constraint.
+  repeated uint64 permuted_columns = 7;
 
   // List of witness cells that are revealed in the proofs.
   repeated PublicCell public_cells = 8;
