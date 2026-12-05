@@ -1215,9 +1215,7 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         for (sigma_values, &column) in self.sigma_values.iter().zip(&self.permuted_columns) {
             for (row, sigma_value) in sigma_values[0..self.num_rows].iter().enumerate() {
                 let source_cell = Cell::new(row, column);
-                let target_cell = *cell_by_identity_value
-                    .get(sigma_value)
-                    .ok_or_else(|| anyhow!("invalid sigma value at row {row}, column {column}"))?;
+                let target_cell = *cell_by_identity_value.get(sigma_value).unwrap();
                 let source_value = witness.get_at(source_cell);
                 let target_value = witness.get_at(target_cell);
                 if source_value != target_value {
@@ -2090,6 +2088,31 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
                     .collect::<Result<_>>()
             })
             .collect::<Result<_>>()?;
+
+        let omega = Polynomial::<G>::domain_element2(1, degree_bound);
+        let mut circuit_area_identity_values = BTreeSet::new();
+        for &column in &permuted_columns {
+            let mut identity_value = F::MULTIPLICATIVE_GENERATOR.pow_small_vartime(column);
+            for _ in 0..num_rows {
+                circuit_area_identity_values.insert(identity_value);
+                identity_value *= omega;
+            }
+        }
+        for (column_sigma_values, &column) in sigma_values.iter().zip(&permuted_columns) {
+            let mut identity_value = F::MULTIPLICATIVE_GENERATOR.pow_small_vartime(column);
+            for (row, sigma_value) in column_sigma_values.iter().enumerate() {
+                let valid = if row < num_rows {
+                    circuit_area_identity_values.remove(sigma_value)
+                } else {
+                    *sigma_value == identity_value
+                };
+                if !valid {
+                    return Err(anyhow!("invalid sigma value at row {row}, column {column}"));
+                }
+                identity_value *= omega;
+            }
+        }
+
         let sigma: Vec<Polynomial<F>> = sigma_values
             .iter()
             .map(|column| Polynomial::encode2(column.clone()))
@@ -3616,6 +3639,45 @@ mod tests {
     }
 
     #[test]
+    fn test_sigma_value_of_no_cell_is_rejected() {
+        let mut proto = build_vitalik_circuit().to_proto();
+        proto.sigma_table[0] = utils::store_scalar(BS::ZERO);
+        assert!(Circuit::<BS, BS>::from_proto(&proto).is_err());
+    }
+
+    #[test]
+    fn test_duplicate_sigma_value_is_rejected() {
+        let mut proto = build_vitalik_circuit().to_proto();
+        proto.sigma_table[1] = proto.sigma_table[0].clone();
+        assert!(Circuit::<BS, BS>::from_proto(&proto).is_err());
+    }
+
+    #[test]
+    fn test_sigma_table_leaving_the_circuit_area_is_rejected() {
+        let mut proto = build_vitalik_circuit().to_proto();
+        let degree_bound = proto.pcs_config.as_ref().unwrap().degree_bound as usize;
+        proto.sigma_table.swap(0, degree_bound - 1);
+        assert!(Circuit::<BS, BS>::from_proto(&proto).is_err());
+    }
+
+    #[test]
+    fn test_sigma_table_permuting_the_padding_area_is_rejected() {
+        let mut proto = build_vitalik_circuit().to_proto();
+        let degree_bound = proto.pcs_config.as_ref().unwrap().degree_bound as usize;
+        proto
+            .sigma_table
+            .swap(degree_bound - 1, 2 * degree_bound - 1);
+        assert!(Circuit::<BS, BS>::from_proto(&proto).is_err());
+    }
+
+    #[test]
+    fn test_any_permutation_of_the_circuit_area_is_accepted() {
+        let mut proto = build_vitalik_circuit().to_proto();
+        proto.sigma_table.swap(0, 1);
+        assert!(Circuit::<BS, BS>::from_proto(&proto).is_ok());
+    }
+
+    #[test]
     fn test_misplaced_gate_is_rejected() {
         let mut proto = build_vitalik_circuit().to_proto();
         proto.gates[1].instances[0].column_index = 1;
@@ -4087,8 +4149,8 @@ mod tests {
 
     /// Builds a circuit proving the knowledge of x, y, and z such that x * y = y + z, whose only
     /// public cell is the product. y and the product are copied from the first row to the second
-    /// one in columns 1 and 3, while x and z are used only once, in columns 0 and 2, so only columns
-    /// 1 and 3 are permuted.
+    /// one in columns 1 and 3, while x and z are used only once, in columns 0 and 2, so only
+    /// columns 1 and 3 are permuted.
     fn build_partially_permuted_circuit<F: Field, G: Field256<BaseField = F>>(
         options: CircuitOptions,
     ) -> Circuit<F, G> {
