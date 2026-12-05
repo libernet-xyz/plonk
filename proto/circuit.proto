@@ -2,7 +2,7 @@ syntax = "proto3";
 
 import "google/protobuf/any.proto";
 
-package starkom.proto.plonk.v12;
+package starkom.proto.plonk.v13;
 
 // Settings for the underlying polynomial commitment scheme.
 //
@@ -128,35 +128,44 @@ message Circuit {
   // Number of witness columns.
   uint64 num_columns = 2;
 
+  // Indices of the permuted witness columns, i.e. those with at least one copy constraint, in
+  // strictly increasing order.
+  //
+  // Only these columns take part in the permutation argument: each of them has a sigma polynomial
+  // in the circuit batch and a LogUp helper in the proofs. The sigma polynomial of any other column
+  // would be the identity, and its helper would vanish on the whole circuit area.
+  repeated uint64 permuted_columns = 3;
+
   // Whether or not the circuit is blinded.
   //
   // This is relevant because it changes the number of committed polynomials, the verification
   // algorithm, and the shape of all proofs.
-  bool blinded = 3;
+  bool blinded = 4;
 
   // Configuration parameters for the underlying PCS.
-  PcsConfig pcs_config = 4;
+  PcsConfig pcs_config = 5;
 
   // Gate selectors used in the circuit.
   //
   // `Gate` instances refer to selectors in this pool to determine which rows each instance
   // activates on.
-  repeated RowSelector selectors = 5;
+  repeated RowSelector selectors = 6;
 
   // Gates used in the circuit.
-  repeated Gate gates = 6;
+  repeated Gate gates = 7;
 
   // Sigma polynomials of the permutation argument, expressed on the value domain.
   //
-  // There's one polynomial for every witness column and all use the same evaluation domain as the
-  // witness, so this array has the same size as the witness. The scalars in this table are laid out
-  // in column-major order, each scalar being a `bytes` array.
+  // There's one polynomial for every permuted column, in the order of `permuted_columns`, and all
+  // use the same evaluation domain as the witness, so this array has `degree_bound` values for every
+  // permuted column. The scalars in this table are laid out in column-major order, each scalar
+  // being a `bytes` array.
   //
   // Scalars are stored in canonical (non-Montgomery) integer form, in little-endian byte order.
-  repeated bytes sigma_table = 7;
+  repeated bytes sigma_table = 8;
 
   // List of witness cells that are revealed in the proofs.
-  repeated PublicCell public_cells = 8;
+  repeated PublicCell public_cells = 9;
 }
 
 // Describes a Starkom circuit.
@@ -186,21 +195,29 @@ message CompressedCircuit {
   // Number of witness columns.
   uint64 num_columns = 3;
 
+  // Indices of the permuted witness columns, in strictly increasing order (see
+  // `Circuit.permuted_columns`).
+  //
+  // The verifier takes them from here, never from the proofs: they determine which witness column
+  // every sigma polynomial and every LogUp helper belongs to.
+  repeated uint64 permuted_columns = 4;
+
   // Whether or not the circuit is blinded.
   //
   // This is relevant because it changes the number of committed polynomials, the verification
   // algorithm, and the shape of all proofs.
-  bool blinded = 4;
+  bool blinded = 5;
 
   // Configuration parameters for the underlying PCS.
-  PcsConfig pcs_config = 5;
+  PcsConfig pcs_config = 6;
 
   // Gates used in the circuit.
-  repeated Gate gates = 6;
+  repeated Gate gates = 7;
 
   // List of witness cells that are revealed in the proofs.
-  repeated PublicCell public_cells = 7;
+  repeated PublicCell public_cells = 8;
 
-  // Merkle root of the gate selectors, the sigma polynomials, and the circuit area selector.
-  bytes circuit_commitment = 8;
+  // Merkle root of the gate selectors, the sigma polynomials of the permuted columns, and the
+  // circuit area selector.
+  bytes circuit_commitment = 9;
 }

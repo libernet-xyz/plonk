@@ -1,7 +1,7 @@
 use crate::chip::Chip;
 use crate::expr::{Constraint, Variable};
 use crate::scpf;
-use crate::starkom::proto::plonk::v12 as proto;
+use crate::starkom::proto::plonk::v13 as proto;
 use crate::utils::{self, encode_cell, encode_usize, padded_circuit_size};
 use crate::witness::{Cell, CellOffset, Partitioner, Witness, WitnessView};
 use anyhow::{Result, anyhow};
@@ -213,6 +213,31 @@ fn pcs_config_from_proto<F: Field>(proto: &proto::PcsConfig) -> Result<pcs::Opti
     };
     config.validate::<F>()?;
     Ok(config)
+}
+
+/// Loads the [permuted columns](`Circuit::permuted_columns`) of a circuit with `num_columns`
+/// witness columns from their protobuf encoding, checking that they're valid column indices in
+/// strictly increasing order.
+fn load_permuted_columns(proto: &[u64], num_columns: usize) -> Result<Vec<usize>> {
+    let mut permuted_columns: Vec<usize> = Vec::with_capacity(proto.len());
+    for &column in proto {
+        let column = usize::try_from(column)?;
+        if column >= num_columns {
+            return Err(anyhow!(
+                "invalid permuted column {column} (the circuit has {num_columns} columns)"
+            ));
+        }
+        if permuted_columns
+            .last()
+            .is_some_and(|&previous| previous >= column)
+        {
+            return Err(anyhow!(
+                "the permuted columns must be in strictly increasing order"
+            ));
+        }
+        permuted_columns.push(column);
+    }
+    Ok(permuted_columns)
 }
 
 /// Circuit compilation options.
@@ -728,43 +753,60 @@ impl<F: Field, G: Field256<BaseField = F>> CircuitBuilder<F, G> {
 
         let (gates, selectors) = Self::build_gates_and_selectors(&self, degree_bound);
 
+        // A node with a single cell, e.g. one connected to itself, has no copy constraints.
+        let nodes: Vec<&BTreeSet<Cell>> = self
+            .partitioner
+            .iter_nodes()
+            .filter(|node| node.len() > 1)
+            .collect();
+
+        let permuted_columns: Vec<usize> = nodes
+            .iter()
+            .flat_map(|node| node.iter().map(Cell::column))
+            .collect::<BTreeSet<usize>>()
+            .into_iter()
+            .collect();
+
         let sigma_values: Vec<Vec<F>> = {
-            let mut sigma = vec![F::ZERO; degree_bound * self.num_columns];
             let omega = Polynomial::<G>::domain_element2(1, degree_bound);
-            let mut k = F::ONE;
-            for i in 0..self.num_columns {
-                let offset = i * degree_bound;
-                sigma[offset] = k;
-                for j in 1..degree_bound {
-                    sigma[offset + j] = sigma[offset + j - 1] * omega;
-                }
-                k *= F::MULTIPLICATIVE_GENERATOR;
-            }
-            for node in self.partitioner.iter_nodes() {
-                let indices: Vec<usize> = node
+            let mut sigma: Vec<Vec<F>> = permuted_columns
+                .iter()
+                .map(|&column| {
+                    let mut values = Vec::with_capacity(degree_bound);
+                    let mut value = F::MULTIPLICATIVE_GENERATOR.pow_small_vartime(column);
+                    for _ in 0..degree_bound {
+                        values.push(value);
+                        value *= omega;
+                    }
+                    values
+                })
+                .collect();
+            for node in nodes {
+                let indices: Vec<(usize, usize)> = node
                     .iter()
-                    .map(|cell| cell.column() * degree_bound + cell.row())
+                    .map(|cell| {
+                        let i = permuted_columns.binary_search(&cell.column()).unwrap();
+                        (i, cell.row())
+                    })
                     .collect();
-                let mut permuted: Vec<F> = indices.iter().map(|&i| sigma[i]).collect();
+                let mut permuted: Vec<F> = indices.iter().map(|&(i, row)| sigma[i][row]).collect();
                 permuted.rotate_left(1);
-                for i in 0..indices.len() {
-                    sigma[indices[i]] = permuted[i];
+                for (&(i, row), value) in indices.iter().zip(permuted) {
+                    sigma[i][row] = value;
                 }
             }
             sigma
-                .chunks_exact(degree_bound)
-                .map(|chunk| chunk.to_vec())
-                .collect()
         };
 
         let sigma = sigma_values
             .iter()
-            .map(|chunk| Polynomial::encode2(chunk.to_vec()))
+            .map(|values| Polynomial::encode2(values.clone()))
             .collect();
 
         Ok(Circuit {
             num_rows: self.num_rows,
             num_columns: self.num_columns,
+            permuted_columns,
             pcs_config: pcs::Options {
                 degree_bound,
                 security_bits: options.security_bits,
@@ -897,9 +939,10 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> Proof<F, G, H> {
 
     /// Returns the number of committed polynomials.
     ///
-    /// These include the circuit selectors, the sigma polynomials, the circuit area selector, the
-    /// witness columns, the witness randomizers, the permutation argument accumulator, the LogUp
-    /// helper columns, the chunks of the grand quotient, and the FRI randomizer.
+    /// These include the circuit selectors, the sigma polynomials of the permuted columns, the
+    /// circuit area selector, the witness columns, the witness randomizers, the permutation
+    /// argument accumulator, the LogUp helpers of the permuted columns, the chunks of the grand
+    /// quotient, and the FRI randomizer.
     pub fn num_polys(&self) -> usize {
         self.commitment.num_polys()
     }
@@ -974,7 +1017,7 @@ impl<G: PrimeField256, H: Hasher<G>> Proof<G, G, H> {
 
 impl Name for proto::Proof {
     const NAME: &'static str = "Proof";
-    const PACKAGE: &'static str = "starkom.proto.plonk.v12";
+    const PACKAGE: &'static str = "starkom.proto.plonk.v13";
 
     /// Returns the type URL of the message, prefixed with `type.starkom.io` like the ones of the
     /// messages of `starkom-pcs`.
@@ -995,6 +1038,9 @@ pub struct Circuit<F: Field, G: Field256<BaseField = F>> {
     /// Number of witness columns.
     num_columns: usize,
 
+    /// The [permuted columns](`Self::permuted_columns`), in strictly increasing order.
+    permuted_columns: Vec<usize>,
+
     /// Whether or not the circuit is blinded (see [`CircuitOptions::blind`]).
     blinded: bool,
 
@@ -1014,7 +1060,8 @@ pub struct Circuit<F: Field, G: Field256<BaseField = F>> {
     /// second component is the set of instances of that gate across the circuit.
     gates: BTreeMap<Constraint<F>, BTreeSet<GateInstance>>,
 
-    /// Sigma polynomials of the permutation argument, one for every witness column.
+    /// Sigma polynomials of the permutation argument, one for every
+    /// [permuted column](`Self::permuted_columns`), in the same order.
     sigma: Vec<Polynomial<F>>,
 
     /// The [sigma polynomials](`Self::sigma`) expressed on the value domain.
@@ -1041,6 +1088,15 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
 
     pub fn num_columns(&self) -> usize {
         self.num_columns
+    }
+
+    /// Returns the indices of the permuted columns, i.e. the witness columns with at least one copy
+    /// constraint, in strictly increasing order.
+    ///
+    /// Only these columns take part in the permutation argument: each of them has a sigma
+    /// polynomial in the circuit batch and a LogUp helper in the proofs.
+    pub fn permuted_columns(&self) -> &[usize] {
+        self.permuted_columns.as_slice()
     }
 
     pub fn is_blinded(&self) -> bool {
@@ -1174,24 +1230,21 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         let cell_by_identity_value: BTreeMap<F, Cell> = {
             let mut cell_by_identity_value = BTreeMap::default();
             let omega = Polynomial::<G>::domain_element2(1, degree_bound);
-            let mut generator_power = F::ONE;
-            for column in 0..self.num_columns {
-                let mut omega_power = F::ONE;
+            for &column in &self.permuted_columns {
+                let mut identity_value = F::MULTIPLICATIVE_GENERATOR.pow_small_vartime(column);
                 for row in 0..degree_bound {
-                    cell_by_identity_value
-                        .insert(generator_power * omega_power, Cell::new(row, column));
-                    omega_power *= omega;
+                    cell_by_identity_value.insert(identity_value, Cell::new(row, column));
+                    identity_value *= omega;
                 }
-                generator_power *= F::MULTIPLICATIVE_GENERATOR;
             }
             cell_by_identity_value
         };
-        for column in 0..self.num_columns {
-            for row in 0..self.num_rows {
+        for (sigma_values, &column) in self.sigma_values.iter().zip(&self.permuted_columns) {
+            for (row, sigma_value) in sigma_values[0..self.num_rows].iter().enumerate() {
                 let source_cell = Cell::new(row, column);
                 let target_cell = *cell_by_identity_value
-                    .get(&self.sigma_values[column][row])
-                    .unwrap();
+                    .get(sigma_value)
+                    .ok_or_else(|| anyhow!("invalid sigma value at row {row}, column {column}"))?;
                 let source_value = witness.get_at(source_cell);
                 let target_value = witness.get_at(target_cell);
                 if source_value != target_value {
@@ -1240,7 +1293,8 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
     }
 
     /// Builds a PCS committer with the given options and the circuit batch: the gate selectors, the
-    /// sigma polynomials, and the circuit area selector, all over the base field `F`.
+    /// sigma polynomials of the permuted columns, and the circuit area selector, all over the base
+    /// field `F`.
     ///
     /// The circuit batch doesn't depend on the [proof-specific settings](`ProofOptions`), so
     /// neither does the circuit commitment.
@@ -1311,9 +1365,9 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
     ///
     ///   D_i(X) = W_i(X) + beta * sigma_i(X) + gamma
     ///
-    /// where `sigma_i` is the i-th [sigma column](Self::sigma) (note that the powers of the
-    /// multiplicative generator are premultiplied in all sigma polynomials so that we can spare a
-    /// few multiplications here).
+    /// where `sigma_i` is the [sigma polynomial](Self::sigma) of the i-th column (note that the
+    /// powers of the multiplicative generator are premultiplied in all sigma polynomials so that we
+    /// can spare a few multiplications here).
     ///
     /// The full numerator and denominator products are, respectively:
     ///
@@ -1332,6 +1386,12 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
     ///   h_i(X) = FFT^-1(1 / N_i(X) - 1 / D_i(X))
     ///
     /// (`FFT^-1` is the inverse Fourier Transform, as implemented in [`Polynomial::encode2`].)
+    ///
+    /// Only the [permuted columns](`Self::permuted_columns`) get a helper, and all the products and
+    /// sums run over them only. The sigma polynomial of any other column `i` would be the identity
+    /// `g^i * X`, making `N_i` and `D_i` coincide and `h_i` vanish on the whole domain, so leaving
+    /// the column out changes no sum. This is sound as long as the verifier takes the permuted
+    /// columns from the circuit and not from the proof.
     ///
     /// Since `1 / N - 1 / D = (D - N) / (N * D)`, the helpers are authenticated by the following
     /// constraint:
@@ -1385,24 +1445,22 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         let circuit_area_selector = Self::embed_polynomial(&self.circuit_area_selector);
 
         // Helper columns are initially stored in these two flat arrays, expressed in the value
-        // domain and laid out in column-major order. Later on they're converted to individual
-        // column polynomials.
-        let mut numerator_table = vec![G::ZERO; self.num_columns * degree_bound];
-        let mut denominator_table = vec![G::ZERO; self.num_columns * degree_bound];
+        // domain and laid out in column-major order, one column for every permuted column. Later
+        // on they're converted to individual column polynomials.
+        let num_permuted_columns = self.permuted_columns.len();
+        let mut numerator_table = vec![G::ZERO; num_permuted_columns * degree_bound];
+        let mut denominator_table = vec![G::ZERO; num_permuted_columns * degree_bound];
 
-        let mut generator_power = F::ONE;
-        for i in 0..self.num_columns {
+        for (i, &column) in self.permuted_columns.iter().enumerate() {
             let offset = i * degree_bound;
-            let mut omega_power = F::ONE;
+            let mut identity_value = F::MULTIPLICATIVE_GENERATOR.pow_small_vartime(column);
             for j in 0..degree_bound {
-                let witness_value: G = witness.get_at(Cell::new(j, i)).into();
-                numerator_table[offset + j] =
-                    witness_value + beta * (generator_power * omega_power) + gamma;
+                let witness_value: G = witness.get_at(Cell::new(j, column)).into();
+                numerator_table[offset + j] = witness_value + beta * identity_value + gamma;
                 denominator_table[offset + j] =
                     witness_value + beta * self.sigma_values[i][j] + gamma;
-                omega_power *= omega;
+                identity_value *= omega;
             }
-            generator_power *= F::MULTIPLICATIVE_GENERATOR;
         }
 
         G::invert_batch(numerator_table.as_mut_slice());
@@ -1411,7 +1469,7 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         let mut accumulator = vec![G::ZERO; degree_bound];
         for i in 0..self.num_rows {
             accumulator[(i + 1) % degree_bound] = accumulator[i]
-                + (0..self.num_columns)
+                + (0..num_permuted_columns)
                     .map(|j| {
                         numerator_table[j * degree_bound + i]
                             - denominator_table[j * degree_bound + i]
@@ -1448,12 +1506,12 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
             .collect();
 
         let identity = Polynomial::with_coefficients(vec![F::ZERO, F::ONE]);
-        let mut generator_power = F::ONE;
         let helper_constraints: Vec<Polynomial<G>> = helpers
             .iter()
-            .zip(columns.iter().zip(self.sigma.iter()))
-            .map(|(helper, (column, sigma))| {
-                let witness_column = Self::embed_polynomial(column);
+            .zip(self.permuted_columns.iter().zip(self.sigma.iter()))
+            .map(|(helper, (&column, sigma))| {
+                let generator_power = F::MULTIPLICATIVE_GENERATOR.pow_small_vartime(column);
+                let witness_column = Self::embed_polynomial(&columns[column]);
                 let numerator = witness_column.clone()
                     + Polynomial::with_coefficients(vec![gamma, beta * generator_power]);
                 let denominator =
@@ -1463,7 +1521,6 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
                         &(identity.clone() * generator_power - sigma.clone()),
                         beta,
                     );
-                generator_power *= F::MULTIPLICATIVE_GENERATOR;
                 constraint.multiply(circuit_area_selector.clone())
             })
             .collect();
@@ -1850,6 +1907,7 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         CompressedCircuit {
             num_rows: self.num_rows,
             num_columns: self.num_columns,
+            permuted_columns: self.permuted_columns,
             blinded: self.blinded,
             pcs_config: self.pcs_config,
             gates: self
@@ -1868,6 +1926,7 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         CompressedCircuit {
             num_rows: self.num_rows,
             num_columns: self.num_columns,
+            permuted_columns: self.permuted_columns.clone(),
             blinded: self.blinded,
             pcs_config: self.pcs_config,
             gates: self
@@ -1894,6 +1953,11 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         proto::Circuit {
             num_rows: self.num_rows as u64,
             num_columns: self.num_columns as u64,
+            permuted_columns: self
+                .permuted_columns
+                .iter()
+                .map(|&column| column as u64)
+                .collect(),
             blinded: self.blinded,
             pcs_config: Some(pcs_config_to_proto(&self.pcs_config)),
             selectors: self
@@ -1946,6 +2010,7 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         }
 
         let num_columns = proto.num_columns as usize;
+        let permuted_columns = load_permuted_columns(&proto.permuted_columns, num_columns)?;
 
         let pcs_config = match &proto.pcs_config {
             Some(proto) => pcs_config_from_proto::<G>(proto),
@@ -2020,11 +2085,11 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
             })
             .collect::<Result<_>>()?;
 
-        if proto.sigma_table.len() != num_columns * degree_bound {
+        if proto.sigma_table.len() != permuted_columns.len() * degree_bound {
             return Err(anyhow!(
                 "invalid sigma table size {} (want {} columns of {} values)",
                 proto.sigma_table.len(),
-                num_columns,
+                permuted_columns.len(),
                 degree_bound
             ));
         }
@@ -2064,6 +2129,7 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         Ok(Self {
             num_rows,
             num_columns,
+            permuted_columns,
             blinded: proto.blinded,
             pcs_config,
             selectors,
@@ -2092,6 +2158,9 @@ pub struct CompressedCircuit<F: Field, G: Field256<BaseField = F>, H: Hasher<G>>
     /// Number of witness columns.
     num_columns: usize,
 
+    /// The [permuted columns](`Circuit::permuted_columns`), in strictly increasing order.
+    permuted_columns: Vec<usize>,
+
     /// Whether or not the circuit is blinded (see [`CircuitOptions::blind`]).
     blinded: bool,
 
@@ -2105,7 +2174,8 @@ pub struct CompressedCircuit<F: Field, G: Field256<BaseField = F>, H: Hasher<G>>
     /// List of witness cells that are revealed in the proofs.
     public_cells: BTreeSet<Cell>,
 
-    /// Merkle root of the gate selectors, the sigma polynomials, and the circuit area selector.
+    /// Merkle root of the gate selectors, the sigma polynomials of the permuted columns, and the
+    /// circuit area selector.
     circuit_commitment: H256,
 
     _data: PhantomData<(G, H)>,
@@ -2118,6 +2188,12 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
 
     pub fn num_columns(&self) -> usize {
         self.num_columns
+    }
+
+    /// Returns the indices of the permuted columns in strictly increasing order (see
+    /// [`Circuit::permuted_columns`]).
+    pub fn permuted_columns(&self) -> &[usize] {
+        self.permuted_columns.as_slice()
     }
 
     pub fn is_blinded(&self) -> bool {
@@ -2231,12 +2307,12 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
             })
             .collect::<BTreeSet<usize>>()
             .len();
-        let num_sigma_polynomials = self.num_columns;
+        let num_sigma_polynomials = self.permuted_columns.len();
         let num_circuit_area_selectors = 1;
         let num_witness_columns = self.num_columns;
         let num_witness_randomizers = num_witness_randomizers::<G>(self.blinded, self.num_columns);
         let num_permutation_accumulators = 1;
-        let num_permutation_helpers = self.num_columns;
+        let num_permutation_helpers = self.permuted_columns.len();
         let num_quotient_chunks = self.get_num_quotient_chunks()?;
         let num_fri_randomizers = if self.blinded { 1 } else { 0 };
 
@@ -2345,7 +2421,7 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
 
         let sigma: Vec<G> = {
             let offset = num_gate_selectors;
-            (0..self.num_columns)
+            (0..num_sigma_polynomials)
                 .map(|i| points[&xi][offset + i])
                 .collect()
         };
@@ -2404,7 +2480,7 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
                 + num_witness_columns
                 + num_witness_randomizers
                 + num_permutation_accumulators;
-            (0..self.num_columns)
+            (0..num_permutation_helpers)
                 .map(|i| points[&xi][offset + i])
                 .collect()
         };
@@ -2428,16 +2504,18 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
         let circuit_area_selector = points[&xi][num_gate_selectors + num_sigma_polynomials];
 
         let (permutation_helper_constraints, permutation_recurrence_constraint) = {
-            let mut generator_power = F::ONE;
-            let helper_constraints: Vec<G> = (0..self.num_columns)
-                .map(|i| {
-                    let constraint = (permutation_helpers[i]
-                        * (witness_columns[i] + beta * generator_power * xi + gamma)
-                        * (witness_columns[i] + beta * sigma[i] + gamma)
-                        + beta * (xi * generator_power - sigma[i]))
-                        * circuit_area_selector;
-                    generator_power *= F::MULTIPLICATIVE_GENERATOR;
-                    constraint
+            let helper_constraints: Vec<G> = self
+                .permuted_columns
+                .iter()
+                .zip(permutation_helpers.iter().zip(sigma))
+                .map(|(&column, (&helper, sigma))| {
+                    let generator_power = F::MULTIPLICATIVE_GENERATOR.pow_small_vartime(column);
+                    let witness_column = witness_columns[column];
+                    (helper
+                        * (witness_column + beta * generator_power * xi + gamma)
+                        * (witness_column + beta * sigma + gamma)
+                        + beta * (xi * generator_power - sigma))
+                        * circuit_area_selector
                 })
                 .collect();
             let recurrence_constraint = (shifted_permutation_accumulator
@@ -2535,6 +2613,11 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
             hash_backend: Some(prost_types::Any::from_msg(&H::ProtoTag::default()).unwrap()),
             num_rows: self.num_rows as u64,
             num_columns: self.num_columns as u64,
+            permuted_columns: self
+                .permuted_columns
+                .iter()
+                .map(|&column| column as u64)
+                .collect(),
             blinded: self.blinded,
             pcs_config: Some(pcs_config_to_proto(&self.pcs_config)),
             gates: self
@@ -2582,6 +2665,7 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
 
         let num_rows = proto.num_rows as usize;
         let num_columns = proto.num_columns as usize;
+        let permuted_columns = load_permuted_columns(&proto.permuted_columns, num_columns)?;
 
         let pcs_config = match &proto.pcs_config {
             Some(proto) => pcs_config_from_proto::<G>(proto),
@@ -2654,6 +2738,7 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
         Ok(Self {
             num_rows,
             num_columns,
+            permuted_columns,
             blinded: proto.blinded,
             pcs_config,
             gates,
@@ -3999,6 +4084,245 @@ mod tests {
         assert!(CompressedCircuit::<BS, BS, Sha2Hash<BS>>::from_proto(&proto).is_err());
     }
 
+    /// Builds a circuit proving the knowledge of x, y, and z such that x * y = y + z, whose only
+    /// public cell is the product. y and the product are copied from the first row to the second
+    /// one in columns 1 and 3, while x and z are used only once, in columns 0 and 2, so only columns
+    /// 1 and 3 are permuted.
+    fn build_partially_permuted_circuit<F: Field, G: Field256<BaseField = F>>(
+        options: CircuitOptions,
+    ) -> Circuit<F, G> {
+        let mut builder = CircuitBuilder::<F, G>::default();
+        builder.add_gate(0, var(0) * var(1) - var(3));
+        builder.add_gate(1, var(1) + var(2) - var(3));
+        builder.connect(cell(0, 1).into(), cell(1, 1).into());
+        builder.connect(cell(0, 3).into(), cell(1, 3).into());
+        builder.declare_public_cells([cell(1, 3)]);
+        builder.build(options).unwrap()
+    }
+
+    /// Returns a valid witness for the circuit of [`build_partially_permuted_circuit`], with x = 3,
+    /// y = 4, and z = 8.
+    fn make_partially_permuted_witness<F: Field, G: Field256<BaseField = F>>(
+        circuit: &Circuit<F, G>,
+    ) -> Witness<F> {
+        let mut witness = circuit.make_witness();
+        witness.set(cell(0, 0), 3u8.into());
+        witness.set(cell(0, 1), 4u8.into());
+        witness.set(cell(0, 3), 12u8.into());
+        witness.set(cell(1, 1), 4u8.into());
+        witness.set(cell(1, 2), 8u8.into());
+        witness.set(cell(1, 3), 12u8.into());
+        witness
+    }
+
+    /// Builds the circuit of [`build_partially_permuted_circuit`] over BlueSky and proves it with a
+    /// valid witness.
+    fn prove_partially_permuted_circuit() -> (
+        CompressedCircuit<BS, BS, Sha2Hash<BS>>,
+        Proof<BS, BS, Sha2Hash<BS>>,
+    ) {
+        let circuit = build_partially_permuted_circuit::<BS, BS>(vitalik_circuit_options());
+        let proof = circuit
+            .prove(
+                make_partially_permuted_witness(&circuit),
+                &circuit.default_proof_options(),
+            )
+            .unwrap();
+        (circuit.to_compressed(), proof)
+    }
+
+    fn test_partially_permuted_circuit_impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>>(
+        blind: bool,
+        expected_degree_bound: usize,
+        expected_num_polys: usize,
+        commitment: H256,
+    ) {
+        let circuit = build_partially_permuted_circuit::<F, G>(CircuitOptions {
+            blind,
+            ..vitalik_circuit_options()
+        });
+        let witness = make_partially_permuted_witness(&circuit);
+        let proof = circuit
+            .prove::<H>(witness, &circuit.default_proof_options())
+            .unwrap();
+        let circuit = circuit.to_compressed::<H>();
+        let public_inputs = circuit.verify(&proof).unwrap();
+        assert_eq!(circuit.permuted_columns(), [1, 3]);
+        assert_eq!(circuit.pcs_config().degree_bound, expected_degree_bound);
+        assert_eq!(circuit.commitment(), commitment);
+        assert_eq!(proof.num_polys(), expected_num_polys);
+        let batches = proof.commitment.batches();
+        assert_eq!(batches[COMMIT_INDEX_CIRCUIT].num_polys(), 5);
+        assert_eq!(batches[COMMIT_INDEX_PERMUTATION_ARGUMENT].num_polys(), 3);
+        assert_eq!(public_inputs.len(), 1);
+        assert_eq!(public_inputs[&cell(1, 3)], 12u8.into());
+    }
+
+    #[test]
+    fn test_partially_permuted_circuit_bluesky_sha2() {
+        test_partially_permuted_circuit_impl::<BS, BS, Sha2Hash<BS>>(
+            false,
+            2,
+            14,
+            parse_hash("0x26eefa88170c21c962e2e81fc4a4cd456914d4c63b18480244543eb6c2a98bde"),
+        );
+        test_partially_permuted_circuit_impl::<BS, BS, Sha2Hash<BS>>(
+            true,
+            256,
+            20,
+            parse_hash("0x4c9bf7e34271c0091e6015044a26e61e63fb40421abdc76d48c5a74ddaea6db1"),
+        );
+    }
+
+    #[test]
+    fn test_partially_permuted_circuit_goldilocks_sha2() {
+        test_partially_permuted_circuit_impl::<GL, GL4, Sha2Hash<GL4>>(
+            false,
+            2,
+            14,
+            parse_hash("0xfa6b4d6b9e2e001783364a9dbabeb98730735648dab2258080efcf842fa50856"),
+        );
+        test_partially_permuted_circuit_impl::<GL, GL4, Sha2Hash<GL4>>(
+            true,
+            256,
+            20,
+            parse_hash("0xa5da5da8657d23100f5c718d9e92463bebdaedd99130f8b5a0a124d2cd54372c"),
+        );
+    }
+
+    #[test]
+    fn test_partially_permuted_circuit_bluesky_keccak256() {
+        test_partially_permuted_circuit_impl::<BS, BS, Keccak256Hash<BS>>(
+            false,
+            2,
+            14,
+            parse_hash("0xbe4784c16fe5a3abde2a7785cc39e80594af62ad0c9949fefe21e863b25aaa65"),
+        );
+        test_partially_permuted_circuit_impl::<BS, BS, Keccak256Hash<BS>>(
+            true,
+            256,
+            20,
+            parse_hash("0x8307d6193ead8d8e54b436ea7b2a01defa7fd32d18129d4650a90f2a2e41e43e"),
+        );
+    }
+
+    #[test]
+    fn test_check_witness_detects_wire_constraint_violation_in_permuted_column() {
+        let circuit = build_partially_permuted_circuit::<BS, BS>(vitalik_circuit_options());
+        let mut witness = make_partially_permuted_witness(&circuit);
+        witness.set(cell(1, 2), from_const(9));
+        witness.set(cell(1, 3), from_const(13));
+        assert!(circuit.check_witness(&witness).is_err());
+    }
+
+    #[test]
+    fn test_wire_constraint_violation_in_permuted_column_is_not_proven() {
+        let circuit = build_partially_permuted_circuit::<BS, BS>(vitalik_circuit_options());
+        let mut witness = make_partially_permuted_witness(&circuit);
+        witness.set(cell(1, 2), from_const(9));
+        witness.set(cell(1, 3), from_const(13));
+        let result = circuit.prove::<Sha2Hash<BS>>(witness, &circuit.default_proof_options());
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_self_connected_cell_is_not_permuted() {
+        let mut builder = CircuitBuilder::<BS, BS>::default();
+        builder.add_gate(0, var(0) * var(1) - var(2));
+        builder.connect(cell(0, 1).into(), cell(0, 1).into());
+        let circuit = builder.build(vitalik_circuit_options()).unwrap();
+        assert!(circuit.permuted_columns().is_empty());
+    }
+
+    fn test_circuit_without_copy_constraints_impl(blind: bool) {
+        let mut builder = CircuitBuilder::<BS, BS>::default();
+        builder.add_gate(0, var(0) * var(1) - var(2));
+        builder.declare_public_cells([cell(0, 2)]);
+        let circuit = builder
+            .build(CircuitOptions {
+                blind,
+                ..vitalik_circuit_options()
+            })
+            .unwrap();
+        let mut witness = circuit.make_witness();
+        witness.set(cell(0, 0), from_const(3));
+        witness.set(cell(0, 1), from_const(4));
+        witness.set(cell(0, 2), from_const(12));
+        let proof = circuit
+            .prove::<Sha2Hash<BS>>(witness, &circuit.default_proof_options())
+            .unwrap();
+        let public_inputs = circuit.verify(&proof).unwrap();
+        assert!(circuit.permuted_columns().is_empty());
+        let batches = proof.commitment.batches();
+        assert_eq!(batches[COMMIT_INDEX_PERMUTATION_ARGUMENT].num_polys(), 1);
+        assert_eq!(public_inputs.len(), 1);
+        assert_eq!(public_inputs[&cell(0, 2)], from_const(12));
+    }
+
+    #[test]
+    fn test_circuit_without_copy_constraints() {
+        test_circuit_without_copy_constraints_impl(false);
+        test_circuit_without_copy_constraints_impl(true);
+    }
+
+    #[test]
+    fn test_permuted_columns_serialization() {
+        let circuit = build_partially_permuted_circuit::<BS, BS>(vitalik_circuit_options());
+        let proof = circuit
+            .prove::<Sha2Hash<BS>>(
+                make_partially_permuted_witness(&circuit),
+                &circuit.default_proof_options(),
+            )
+            .unwrap();
+        let compressed_proto = circuit.as_compressed::<Sha2Hash<BS>>().to_proto();
+        let circuit = Circuit::<BS, BS>::from_proto(&circuit.to_proto()).unwrap();
+        let compressed_circuit =
+            CompressedCircuit::<BS, BS, Sha2Hash<BS>>::from_proto(&compressed_proto).unwrap();
+        assert_eq!(circuit.permuted_columns(), [1, 3]);
+        assert_eq!(compressed_circuit.permuted_columns(), [1, 3]);
+        assert!(circuit.verify(&proof).is_ok());
+        assert!(compressed_circuit.verify(&proof).is_ok());
+    }
+
+    /// Checks that both [`Circuit::from_proto`] and [`CompressedCircuit::from_proto`] reject the
+    /// given permuted columns in the circuit of [`build_partially_permuted_circuit`].
+    fn test_invalid_permuted_columns_are_rejected_impl(permuted_columns: Vec<u64>) {
+        let circuit = build_partially_permuted_circuit::<BS, BS>(vitalik_circuit_options());
+        let mut proto = circuit.to_proto();
+        proto.permuted_columns = permuted_columns.clone();
+        let mut compressed_proto = circuit.to_compressed::<Sha2Hash<BS>>().to_proto();
+        compressed_proto.permuted_columns = permuted_columns;
+        assert!(Circuit::<BS, BS>::from_proto(&proto).is_err());
+        assert!(CompressedCircuit::<BS, BS, Sha2Hash<BS>>::from_proto(&compressed_proto).is_err());
+    }
+
+    #[test]
+    fn test_invalid_permuted_columns_are_rejected() {
+        // Two columns each, so that the sigma table has the expected size.
+        test_invalid_permuted_columns_are_rejected_impl(vec![3, 1]);
+        test_invalid_permuted_columns_are_rejected_impl(vec![1, 1]);
+        test_invalid_permuted_columns_are_rejected_impl(vec![1, 4]);
+    }
+
+    /// Checks that a proof of the circuit of [`build_partially_permuted_circuit`] doesn't verify
+    /// against a compressed circuit with the given permuted columns.
+    fn test_wrong_permuted_columns_are_rejected_impl(permuted_columns: Vec<u64>) {
+        let (circuit, proof) = prove_partially_permuted_circuit();
+        let mut proto = circuit.to_proto();
+        proto.permuted_columns = permuted_columns;
+        let circuit = CompressedCircuit::<BS, BS, Sha2Hash<BS>>::from_proto(&proto).unwrap();
+        assert!(circuit.verify(&proof).is_err());
+    }
+
+    #[test]
+    fn test_wrong_permuted_columns_are_rejected() {
+        test_wrong_permuted_columns_are_rejected_impl(vec![0, 3]);
+        test_wrong_permuted_columns_are_rejected_impl(vec![1, 2]);
+        test_wrong_permuted_columns_are_rejected_impl(vec![1]);
+        test_wrong_permuted_columns_are_rejected_impl(vec![0, 1, 3]);
+        test_wrong_permuted_columns_are_rejected_impl(vec![]);
+    }
+
     /// Returns the protobuf encoding of a small BlueSky element (little-endian bytes).
     fn proto_scalar(value: u64) -> Vec<u8> {
         from_const(value).to_le_bytes().to_vec()
@@ -4087,11 +4411,11 @@ mod tests {
     fn test_proof_full_name() {
         assert_eq!(
             <proto::Proof as Name>::full_name(),
-            "starkom.proto.plonk.v12.Proof"
+            "starkom.proto.plonk.v13.Proof"
         );
         assert_eq!(
             <proto::Proof as Name>::type_url(),
-            "type.starkom.io/starkom.proto.plonk.v12.Proof"
+            "type.starkom.io/starkom.proto.plonk.v13.Proof"
         );
     }
 
@@ -4099,7 +4423,7 @@ mod tests {
     fn test_proof_layout_identifier() {
         assert_eq!(
             starkom_scpf::layout_identifier::<proto::Proof>(),
-            parse_hash("0x5e93625320fedb2da52b40544282d4aa84916e23ccbb568f5aadd55576fd34f8")
+            parse_hash("0x5fe316719bc4b0564563b04db015327c2115b00f8d1e84030c52234589ef579e")
         );
     }
 

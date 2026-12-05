@@ -1,7 +1,7 @@
 # SCPF Layout of PLONK Proofs
 
 This document specifies the layout of the SCPF data of PLONK proofs, i.e. of the
-`starkom.proto.plonk.v12.Proof` protobuf message, as encoded by [`Proof::to_scpf`][to-scpf]. The
+`starkom.proto.plonk.v13.Proof` protobuf message, as encoded by [`Proof::to_scpf`][to-scpf]. The
 binary format itself (the header, the pool, and the encoding of varints, inline words, and pool
 references) is specified in [`FORMAT.md`][format] in the `scpf` repository.
 
@@ -10,7 +10,7 @@ backend isn't encoded, so decoders must know it in advance; EVM verifiers use Ke
 
 ## Header
 
-The layout identifier is `keccak256("starkom.proto.plonk.v12.Proof")`, or `5e93625320fedb2da52b40544282d4aa84916e23ccbb568f5aadd55576fd34f8`.
+The layout identifier is `keccak256("starkom.proto.plonk.v13.Proof")`, or `5fe316719bc4b0564563b04db015327c2115b00f8d1e84030c52234589ef579e`.
 
 ## Stream
 
@@ -61,10 +61,11 @@ Everything else is derived by the verifier, mostly from the circuit (see `Compre
   the circuit batch is the commitment of the circuit, so it's not encoded. The number of polynomials
   of every batch is:
   - circuit: one gate selector for every distinct selector index of the circuit, one sigma
-    polynomial for every column, and the circuit area selector;
+    polynomial for every permuted column (see `CompressedCircuit::permuted_columns`), and the
+    circuit area selector;
   - witness: one polynomial for every column (witness randomizers are never needed over a prime
     field);
-  - permutation argument: the accumulator and one helper for every column;
+  - permutation argument: the accumulator and one helper for every permuted column;
   - quotient: the chunks of the quotient, plus one FRI randomizer if the circuit is blinded.
 - The **opened points** are `xi * omega^r` for every rotation `r` of the circuit (which always
   include 0 and 1), `omega` being the generator of the evaluation domain and `xi` the Fiat-Shamir
@@ -81,7 +82,7 @@ Everything else is derived by the verifier, mostly from the circuit (see `Compre
 ## Relation with the protobuf
 
 `Proof::to_scpf` serializes the proof to its protobuf and transcodes the protobuf, so the stream
-follows the fields of `starkom.proto.plonk.v12.Proof` and of the `starkom.proto.pcs.v12.Commitment`
+follows the fields of `starkom.proto.plonk.v13.Proof` and of the `starkom.proto.pcs.v12.Commitment`
 and `starkom.proto.pcs.v12.Proof` messages that it contains, with two differences:
 
 - the fields that the verifier derives aren't encoded: the hash backends, the circuit root and the

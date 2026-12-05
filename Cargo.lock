@@ -794,7 +794,7 @@ dependencies = [
 
 [[package]]
 name = "starkom-plonk"
-version = "12.1.0"
+version = "13.0.0"
 dependencies = [
  "anyhow",
  "primitive-types",
