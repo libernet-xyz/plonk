@@ -1417,8 +1417,8 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         let circuit_area_selector = Self::embed_polynomial(&self.circuit_area_selector);
 
         // Helper columns are initially stored in these two flat arrays, expressed in the value
-        // domain and laid out in column-major order, one column for every permuted column. Later
-        // on they're converted to individual column polynomials.
+        // domain and laid out in column-major order, one column for every column involved in ther
+        // permutation argument. Later on they're converted to individual column polynomials.
         let num_permuted_columns = self.permuted_columns.len();
         let mut numerator_table = vec![G::ZERO; num_permuted_columns * degree_bound];
         let mut denominator_table = vec![G::ZERO; num_permuted_columns * degree_bound];
@@ -2201,19 +2201,16 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
         self.num_columns
     }
 
-    /// Returns the indices of the permuted columns in strictly increasing order (see
-    /// [`Circuit::permuted_columns`]).
-    pub fn permuted_columns(&self) -> &[usize] {
-        self.permuted_columns.as_slice()
-    }
-
     pub fn is_blinded(&self) -> bool {
         self.blinded
     }
 
-    /// Returns the settings of the underlying PCS (see [`Circuit::pcs_config`]).
     pub fn pcs_config(&self) -> &pcs::Options {
         &self.pcs_config
+    }
+
+    pub fn permuted_columns(&self) -> &[usize] {
+        self.permuted_columns.as_slice()
     }
 
     pub fn public_cells(&self) -> &BTreeSet<Cell> {
