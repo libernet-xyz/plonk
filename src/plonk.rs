@@ -138,31 +138,56 @@ fn num_witness_randomizers<G: Field256>(blinded: bool, num_columns: usize) -> us
     }
 }
 
-/// Builds a polynomial vanishes on the padding area. Used to switch the permutation argument off in
-/// the padding area while keeping it active in the circuit area, hence the name.
+/// Builds a polynomial that vanishes on the padding area. Used to switch the permutation argument
+/// off in the padding area while keeping it active in the circuit area, hence the name.
 ///
 /// REQUIRES: `0 < num_rows <= degree_bound`. Note that the padding area may be empty, e.g. in an
 /// unblinded circuit with a power-of-2 number of rows.
 ///
 /// Note that this function computes the vanishing polynomial of the padding area rather than the
-/// Lagrange indicator of the witness rows: the two gate constraints identically, but this one has
-/// degree `N - num_rows` rather than `N - 1`.
+/// Lagrange indicator of the witness rows: the two constrain identically, but this one has degree
+/// `N - num_rows` rather than `N - 1`.
+///
+/// Running time: O(N - num_rows), plus one field inversion.
+///
+/// Writing `R = num_rows`, `P = N - R`, and `w` for the `N`-th root of unity, the result is the
+/// monic polynomial `Z(X) = (X - w^R) * (X - w^(R+1)) * ... * (X - w^(N-1))`.
+///
+/// The roots of `Z(w * X)` are those of `Z(X)` divided by `w`, that is `w^(R-1)` to `w^(N-2)`, so
+/// `Z(X)` and `Z(wX)` share most linear factors. Precisely, we have:
+///
+/// ```text
+/// (X - w^(N-1)) * Z(w * X) = w^P * (X - w^(R-1)) * Z(X)
+/// ```
+///
+/// Matching the coefficients of `X^m` on both sides yields a recurrence on the coefficients `z_m`
+/// of `Z(X)`, which we run from `z_P = 1` down to `z_0`:
+///
+/// ```text
+/// z_{m-1} = z_m * (w^m - 1) / (w^m - w^(P+1))
+/// ```
+///
+/// The denominators are never zero because `0 < m <= P < N`, so we invert all of them at once with
+/// Montgomery batch inversion.
 fn make_circuit_area_selector<F: Field>(num_rows: usize, degree_bound: usize) -> Polynomial<F> {
     let padding_size = degree_bound - num_rows;
-    let omega: F = Polynomial::<F>::domain_element2(1, degree_bound).into();
-    let mut coefficients: Vec<F> = Vec::with_capacity(padding_size);
-    coefficients.push(F::ONE);
-    let mut power = omega.pow_small(num_rows);
-    for i in 0..padding_size {
-        coefficients.push(F::ZERO);
-        for j in (0..=i).rev() {
-            let previous = coefficients[j];
-            coefficients[j + 1] -= power * previous;
-        }
+    let omega = Polynomial::<F>::domain_element2(1, degree_bound);
+    let mut powers = Vec::with_capacity(padding_size);
+    let mut power = omega;
+    for _ in 0..padding_size {
+        powers.push(power);
         power *= omega;
     }
-    coefficients.reverse();
-    Polynomial::with_coefficients(coefficients)
+    let last_power = power;
+    let mut inverses: Vec<F::BaseField> = powers.iter().map(|&power| power - last_power).collect();
+    F::BaseField::invert_batch_vartime(inverses.as_mut_slice());
+    let mut coefficients = vec![F::BaseField::ZERO; padding_size + 1];
+    coefficients[padding_size] = F::BaseField::ONE;
+    for i in (1..=padding_size).rev() {
+        coefficients[i - 1] =
+            coefficients[i] * (powers[i - 1] - F::BaseField::ONE) * inverses[i - 1];
+    }
+    Polynomial::with_coefficients(coefficients.into_iter().map(F::from).collect())
 }
 
 /// Evaluates the [Lagrange basis `L_0`](`Polynomial::lagrange0_2`) at a point, without
@@ -2792,6 +2817,56 @@ mod tests {
     #[inline]
     fn cell(row: usize, column: usize) -> Cell {
         Cell::new(row, column)
+    }
+
+    #[test]
+    fn test_circuit_area_selector_without_padding() {
+        assert_eq!(
+            make_circuit_area_selector::<GL>(8, 8).coefficients(),
+            [GL::from_const(1)]
+        );
+    }
+
+    #[test]
+    fn test_circuit_area_selector_with_one_padding_row() {
+        assert_eq!(
+            make_circuit_area_selector::<GL>(7, 8).coefficients(),
+            [GL::from_const(0xfffffeff00000101), GL::from_const(1)]
+        );
+    }
+
+    #[test]
+    fn test_circuit_area_selector_with_three_padding_rows() {
+        assert_eq!(
+            make_circuit_area_selector::<GL>(5, 8).coefficients(),
+            [
+                GL::from_const(0xfffeffff00000001),
+                GL::from_const(0xfffffeff01000100),
+                GL::from_const(0x0000feffff000100),
+                GL::from_const(1),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_circuit_area_selector_with_one_circuit_row() {
+        assert_eq!(
+            make_circuit_area_selector::<GL>(1, 8).coefficients(),
+            [GL::from_const(1); 8]
+        );
+    }
+
+    #[test]
+    fn test_circuit_area_selector_in_extension_field() {
+        assert_eq!(
+            make_circuit_area_selector::<GL4>(5, 8).coefficients(),
+            [
+                GL4::from_const(0xfffeffff00000001),
+                GL4::from_const(0xfffffeff01000100),
+                GL4::from_const(0x0000feffff000100),
+                GL4::from_const(1),
+            ]
+        );
     }
 
     // This function tests the circuit from Vitalik's PLONK tutorial,
