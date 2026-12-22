@@ -6,8 +6,8 @@
 pub mod starkom {
     pub mod proto {
         pub mod plonk {
-            pub mod v13 {
-                include!(concat!(env!("OUT_DIR"), "/starkom.proto.plonk.v13.rs"));
+            pub mod v14 {
+                include!(concat!(env!("OUT_DIR"), "/starkom.proto.plonk.v14.rs"));
             }
         }
     }

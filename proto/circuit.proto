@@ -2,7 +2,7 @@ syntax = "proto3";
 
 import "google/protobuf/any.proto";
 
-package starkom.proto.plonk.v13;
+package starkom.proto.plonk.v14;
 
 // Settings for the underlying polynomial commitment scheme.
 //
@@ -15,9 +15,9 @@ message PcsConfig {
   // The target security level in bits.
   //
   // Together with `blowup_log2` and `grinding_bits` it determines the number of FRI queries: every
-  // query provides `blowup_log2` bits of security and grinding provides the rest, so there are
-  // `max(1, ceil((security_bits - grinding_bits) / blowup_log2))` queries, with the subtraction
-  // clamped to 0.
+  // query provides a little less than `blowup_log2 / 2` bits of security and grinding provides the
+  // rest, so there are `floor((security_bits - grinding_bits) * 2 / blowup_log2) + 1` queries, with
+  // the subtraction clamped to 0.
   uint32 security_bits = 2;
 
   // Log2 of the blowup factor.

@@ -239,9 +239,9 @@ dependencies = [
 
 [[package]]
 name = "getrandom"
-version = "0.4.3"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
+checksum = "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f"
 dependencies = [
  "cfg-if",
  "js-sys",
@@ -552,9 +552,9 @@ dependencies = [
 
 [[package]]
 name = "r-efi"
-version = "6.0.0"
+version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "radium"
@@ -723,7 +723,7 @@ checksum = "f005cd41ef94c842e29011cc6ce8a44f404653cd965ee904bcd6c0d52ef51ef9"
 dependencies = [
  "anyhow",
  "getrandom 0.2.17",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "primitive-types",
  "rand_core 0.10.1",
  "starkom-ff",
@@ -732,13 +732,13 @@ dependencies = [
 
 [[package]]
 name = "starkom-ff"
-version = "5.0.2"
+version = "5.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dd1aa8cf87ac8c37b61dbfbb28bc86f2d7ae4292c3396eeefea0b04ed9fd8a0"
+checksum = "2179d726711288c03a1d79115eadc26385738da650e81a2668a901c4deef3233"
 dependencies = [
  "anyhow",
  "getrandom 0.2.17",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "primitive-types",
  "rand_core 0.10.1",
  "subtle",
@@ -751,7 +751,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fb722c200609007dd15a8423eb0eb08cd1dacc125297ce5884b1bd9d6d78617"
 dependencies = [
  "anyhow",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "primitive-types",
  "rand_core 0.10.1",
  "starkom-ff",
@@ -765,7 +765,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cc59c52aa4635dd54324790aa294ac4eee69a5f25a31022ec03bd98313245392"
 dependencies = [
  "anyhow",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "primitive-types",
  "rand_core 0.10.1",
  "starkom-ff",
@@ -774,9 +774,7 @@ dependencies = [
 
 [[package]]
 name = "starkom-pcs"
-version = "12.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "55e6245336e1dc1350b1fdd1baf3900fe6a763b581405eda60c6ff441bc787b6"
+version = "13.0.0"
 dependencies = [
  "anyhow",
  "primitive-types",
@@ -793,7 +791,7 @@ dependencies = [
 
 [[package]]
 name = "starkom-plonk"
-version = "13.1.0"
+version = "14.0.0"
 dependencies = [
  "anyhow",
  "primitive-types",
@@ -814,9 +812,9 @@ dependencies = [
 
 [[package]]
 name = "starkom-poly"
-version = "4.6.4"
+version = "4.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5022ba87116a4483940833c6aa3ff0e2b24c17a651706f778898b266a63efd9"
+checksum = "5e8ec4de97b7d58f114b9a759299d9061409b791b31895d780865f623e1f7887"
 dependencies = [
  "anyhow",
  "starkom-ff",
@@ -824,9 +822,9 @@ dependencies = [
 
 [[package]]
 name = "starkom-poseidon"
-version = "5.2.0"
+version = "5.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67cc7f07985cec222252a7ba49f0e63e43bb1ceb56f612655667e9e2ff7e0a2d"
+checksum = "07bbae294f9bf7b0a5aa344619653146670fcb329e5a0776164b2a524bda99cb"
 dependencies = [
  "anyhow",
  "primitive-types",
@@ -835,9 +833,9 @@ dependencies = [
 
 [[package]]
 name = "starkom-poseidon2"
-version = "7.1.3"
+version = "7.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "533c5dae2c1a9256ecd520c8542c4098841da551d51d5dcd1e70bf8d36c6ae13"
+checksum = "e060f213dca3c092335060bfe6673e6e5432a64efae3f1ba05c034a1ef9fb3ca"
 dependencies = [
  "anyhow",
  "primitive-types",
@@ -852,7 +850,7 @@ checksum = "af5189f01317f17ddef568f75d60a7f94dd968ea0f1dd0613527557ccf364d98"
 dependencies = [
  "anyhow",
  "getrandom 0.2.17",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "primitive-types",
  "rand_core 0.10.1",
  "starkom-ff",

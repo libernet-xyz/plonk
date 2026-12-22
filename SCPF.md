@@ -1,7 +1,7 @@
 # SCPF Layout of PLONK Proofs
 
 This document specifies the layout of the SCPF data of PLONK proofs, i.e. of the
-`starkom.proto.plonk.v13.Proof` protobuf message, as encoded by [`Proof::to_scpf`][to-scpf]. The
+`starkom.proto.plonk.v14.Proof` protobuf message, as encoded by [`Proof::to_scpf`][to-scpf]. The
 binary format itself (the header, the pool, and the encoding of varints, inline words, and pool
 references) is specified in [`FORMAT.md`][format] in the `scpf` repository.
 
@@ -10,7 +10,7 @@ backend isn't encoded, so decoders must know it in advance; EVM verifiers use Ke
 
 ## Header
 
-The layout identifier is `keccak256("starkom.proto.plonk.v13.Proof")`, or `5fe316719bc4b0564563b04db015327c2115b00f8d1e84030c52234589ef579e`.
+The layout identifier is `keccak256("starkom.proto.plonk.v14.Proof")`, or `05d4f033bd5d19a5862d4debae2a46b7c9549968833cc5710e65b2270773fef0`.
 
 ## Stream
 
@@ -71,7 +71,7 @@ Everything else is derived by the verifier, mostly from the circuit (see `Compre
   challenge derived from the transcript hash of the 4 Merkle roots. Their evaluations are matched to
   them by sorting them by increasing value.
 - The **number of FRI rounds** is `min(max_rounds, floor(log2(degree_bound) / fold_rate))`.
-- The **number of queries** is `max(1, ceil((security_bits - grinding_bits) / blowup_log2))`, with
+- The **number of queries** is `floor((security_bits - grinding_bits) * 2 / blowup_log2) + 1`, with
   the subtraction clamped to 0.
 - The **query indices** are derived from the proof of work, like in the DEEP-FRI verifier.
 - The **Merkle paths** of the batch openings have `log2(N)` hashes, `N` being the size of the
@@ -81,8 +81,8 @@ Everything else is derived by the verifier, mostly from the circuit (see `Compre
 ## Relation with the protobuf
 
 `Proof::to_scpf` serializes the proof to its protobuf and transcodes the protobuf, so the stream
-follows the fields of `starkom.proto.plonk.v13.Proof` and of the `starkom.proto.pcs.v12.Commitment`
-and `starkom.proto.pcs.v12.Proof` messages that it contains, with two differences:
+follows the fields of `starkom.proto.plonk.v14.Proof` and of the `starkom.proto.pcs.v13.Commitment`
+and `starkom.proto.pcs.v13.Proof` messages that it contains, with two differences:
 
 - the fields that the verifier derives aren't encoded: the hash backends, the circuit root and the
   `base_field` and `num_polys` fields of the batches, the X-coordinates `z` of the points, the cells

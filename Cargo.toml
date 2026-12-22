@@ -1,12 +1,12 @@
 [package]
 name = "starkom-plonk"
-version = "13.1.0"
+version = "14.0.0"
 description = "The PLONK arithmetization scheme used in Starkom."
 license = "Apache-2.0"
 repository = "https://github.com/libernet-xyz/plonk.git"
 readme = "README.md"
 edition = "2024"
-links = "starkom-plonk-v13"
+links = "starkom-plonk-v14"
 
 [package.metadata.docs.rs]
 all-features = true
@@ -25,7 +25,7 @@ starkom-bluesky = "4.0.1"
 starkom-ff = "5.0.2"
 starkom-goldilocks = "4.0.0"
 starkom-koalabear = "2.0.0"
-starkom-pcs = "12.0.0"
+starkom-pcs = { path = "../pcs" }
 starkom-poly = "4.6.4"
 starkom-schraderbrau = "2.0.0"
 starkom-scpf = "1.1.1"
