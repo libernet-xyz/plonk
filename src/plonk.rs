@@ -1281,13 +1281,14 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         )
     }
 
-    /// Builds a PCS committer with the given options and the circuit batch: the gate selectors, the
-    /// sigma polynomials, and the circuit area selector, all over the base field `F`.
+    /// Builds a PCS committer for the settings of the circuit with the circuit batch: the gate
+    /// selectors, the sigma polynomials, and the circuit area selector, all over the base field
+    /// `F`.
     ///
     /// The circuit batch doesn't depend on the [proof-specific settings](`ProofOptions`), so
     /// neither does the circuit commitment.
-    fn make_committer<H: Hasher<G>>(&self, options: pcs::Options) -> pcs::Committer<G, H> {
-        let mut committer = pcs::Committer::<G, H>::new(options);
+    fn make_committer<H: Hasher<G>>(&self) -> pcs::Committer<G, H> {
+        let mut committer = pcs::Committer::<G, H>::new(self.pcs_config);
         committer.add_base_batch(
             self.selectors
                 .iter()
@@ -1715,51 +1716,26 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
             .collect()
     }
 
-    /// Returns the PCS configuration of the circuit commitment: the settings of the circuit with
-    /// the default FRI settings and no grinder, neither of which affects the commitment.
-    fn commitment_pcs_config(&self) -> pcs::Options {
-        pcs::Options {
-            degree_bound: self.pcs_config.degree_bound,
-            security_bits: self.pcs_config.security_bits,
-            blowup_log2: self.pcs_config.blowup_log2,
-            fold_rate: DEFAULT_FRI_FOLD_RATE,
-            max_rounds: pcs::MAX_FRI_ROUNDS,
-            grinding_bits: self.pcs_config.grinding_bits,
-            grinder: None,
-        }
-    }
-
-    /// Builds the final PCS configuration combining the [settings of the circuit](`CircuitOptions`)
-    /// with the [proof-specific ones](`ProofOptions`), grinding with a [`pcs::CpuGrinder`] of `H`
-    /// if the latter don't specify a grinder.
+    /// Builds the PCS configuration of a proof, combining the
+    /// [settings of the circuit](`CircuitOptions`) with the [proof-specific ones](`ProofOptions`)
+    /// and grinding with a [`pcs::CpuGrinder`] of `H` if the latter don't specify a grinder.
     ///
-    /// Returns an error if the specified `options` are invalid as per [`pcs::Options::validate`],
-    /// or if they don't satisfy those of the circuit (for example if
-    /// [`grinding_bits`](`ProofOptions::grinding_bits`) is insufficient).
-    fn proof_pcs_config<H: Hasher<G> + 'static>(
-        &self,
-        options: &ProofOptions,
-    ) -> Result<pcs::Options> {
+    /// The PCS checks that the result is valid and that it satisfies the settings of the circuit
+    /// when proving (see [`pcs::Prover::prove`]).
+    fn proof_pcs_config<H: Hasher<G> + 'static>(&self, options: &ProofOptions) -> pcs::Options {
         let grinder = options
             .grinder
             .clone()
             .unwrap_or_else(|| Arc::new(pcs::CpuGrinder::<G, H>::default()));
-        let config = pcs::Options {
+        pcs::Options {
+            degree_bound: self.pcs_config.degree_bound,
+            security_bits: self.pcs_config.security_bits,
+            blowup_log2: self.pcs_config.blowup_log2,
             fold_rate: options.fri_fold_rate,
             max_rounds: options.max_fri_rounds,
             grinding_bits: options.grinding_bits,
             grinder: Some(grinder),
-            ..self.commitment_pcs_config()
-        };
-        config.validate::<G>()?;
-        if !config.satisfies(&self.pcs_config) {
-            return Err(anyhow!(
-                "too few grinding bits (got {}, the circuit requires at least {})",
-                options.grinding_bits,
-                self.pcs_config.grinding_bits
-            ));
         }
-        Ok(config)
     }
 
     /// Proves correctness of the given witness with the given options, or returns an error in case
@@ -1777,7 +1753,7 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         mut witness: Witness<F>,
         options: &ProofOptions,
     ) -> Result<Proof<F, G, H>> {
-        let pcs_config = self.proof_pcs_config::<H>(options)?;
+        let pcs_config = self.proof_pcs_config::<H>(options);
 
         if self.blinded {
             witness.blind();
@@ -1806,7 +1782,7 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
             ));
         }
 
-        let mut committer = self.make_committer::<H>(pcs_config);
+        let mut committer = self.make_committer::<H>();
 
         let columns = witness.clone().encode();
         committer.add_base_batch(
@@ -1901,16 +1877,15 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         let xi = H::challenge(*DST_XI, &[committer.transcript_hash()]);
 
         let (commitment, prover) = committer.commit();
-        let inner_proof = prover
-            .prove(BTreeSet::from_iter(
-                get_rotation_set(self.gates.iter().map(|(constraint, _)| constraint))
-                    .into_iter()
-                    .map(|rotation| {
-                        xi * if rotation < 0 { omega_inv } else { omega }
-                            .pow_small(rotation.unsigned_abs())
-                    }),
-            ))
-            .await?;
+        let points = BTreeSet::from_iter(
+            get_rotation_set(self.gates.iter().map(|(constraint, _)| constraint))
+                .into_iter()
+                .map(|rotation| {
+                    xi * if rotation < 0 { omega_inv } else { omega }
+                        .pow_small(rotation.unsigned_abs())
+                }),
+        );
+        let inner_proof = prover.prove(&pcs_config, points).await?;
 
         Ok(Proof {
             public_inputs,
@@ -1921,7 +1896,7 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
     }
 
     pub fn to_compressed<H: Hasher<G>>(self) -> CompressedCircuit<F, G, H> {
-        let committer = self.make_committer::<H>(self.commitment_pcs_config());
+        let committer = self.make_committer::<H>();
         CompressedCircuit {
             num_rows: self.num_rows,
             num_columns: self.num_columns,
@@ -1940,7 +1915,7 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
     }
 
     pub fn as_compressed<H: Hasher<G>>(&self) -> CompressedCircuit<F, G, H> {
-        let committer = self.make_committer::<H>(self.commitment_pcs_config());
+        let committer = self.make_committer::<H>();
         CompressedCircuit {
             num_rows: self.num_rows,
             num_columns: self.num_columns,
