@@ -1,10 +1,10 @@
-use crate::starkom::proto::plonk::v13 as proto;
+use crate::starkom::proto::plonk::v14 as proto;
 use crate::utils;
 use starkom_ff::PrimeField256;
 use starkom_scpf::Encoder;
 
 #[cfg(test)]
-use {anyhow::Result, starkom_pcs::starkom::proto::pcs::v12 as pcs_proto, starkom_scpf::Decoder};
+use {anyhow::Result, starkom_pcs::starkom::proto::pcs::v13 as pcs_proto, starkom_scpf::Decoder};
 
 fn load_scalar<F: PrimeField256>(bytes: &[u8]) -> F {
     utils::load_scalar(bytes).unwrap()

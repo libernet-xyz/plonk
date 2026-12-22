@@ -1,7 +1,7 @@
 use crate::chip::Chip;
 use crate::expr::{Constraint, Variable};
 use crate::scpf;
-use crate::starkom::proto::plonk::v13 as proto;
+use crate::starkom::proto::plonk::v14 as proto;
 use crate::utils::{self, encode_cell, encode_usize, padded_circuit_size};
 use crate::witness::{Cell, CellOffset, Partitioner, Witness, WitnessView};
 use anyhow::{Result, anyhow};
@@ -12,7 +12,7 @@ use starkom_pcs::{self as pcs, hash::Hasher};
 use starkom_poly::Polynomial;
 use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 pub mod solidity;
 
@@ -216,7 +216,7 @@ fn public_cell_challenge<F: Field, G: Field256, H: Hasher<G>>(
     H::challenge(*DST_PSI, transcript.as_slice())
 }
 
-fn pcs_config_to_proto(config: &pcs::Options) -> proto::PcsConfig {
+fn pcs_config_to_proto(config: &pcs::Requirements) -> proto::PcsConfig {
     proto::PcsConfig {
         degree_bound: config.degree_bound as u64,
         security_bits: config.security_bits as u32,
@@ -225,16 +225,12 @@ fn pcs_config_to_proto(config: &pcs::Options) -> proto::PcsConfig {
     }
 }
 
-fn pcs_config_from_proto<F: Field>(proto: &proto::PcsConfig) -> Result<pcs::Options> {
-    let config = pcs::Options {
+fn pcs_config_from_proto<F: Field>(proto: &proto::PcsConfig) -> Result<pcs::Requirements> {
+    let config = pcs::Requirements {
         degree_bound: usize::try_from(proto.degree_bound)?,
         security_bits: proto.security_bits as usize,
         blowup_log2: proto.blowup_log2 as usize,
         grinding_bits: proto.grinding_bits as usize,
-
-        // The FRI settings aren't part of the circuit.
-        fold_rate: DEFAULT_FRI_FOLD_RATE,
-        max_rounds: pcs::MAX_FRI_ROUNDS,
     };
     config.validate::<F>()?;
     Ok(config)
@@ -307,12 +303,11 @@ impl Default for CircuitOptions {
 }
 
 /// The settings of the underlying PCS that every proof chooses on its own, independently of the
-/// circuit (see [`Circuit::prove`]).
+/// circuit.
 ///
-/// The other settings, i.e. the degree bound, the security level, and the blowup factor, are fixed
-/// by the circuit, which also determines the minimum number of grinding bits. Verifiers accept
-/// every proof that [satisfies](`pcs::Options::satisfies`) them, whatever its `ProofOptions`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Verifiers accept every proof that [satisfies](`pcs::Options::satisfies`) the
+/// [requirements](`pcs::Requirements`) of the circuit.
+#[derive(Debug, Clone)]
 pub struct ProofOptions {
     /// Number of FRI folds per round, i.e. the base-2 logarithm of the folding arity (see
     /// [`pcs::Options::fold_rate`]). Must be greater than 0.
@@ -336,6 +331,14 @@ pub struct ProofOptions {
     /// Every grinding bit above the minimum lowers the number of FRI queries, and therefore the
     /// size of the proof, at the cost of a longer proof-of-work search.
     pub grinding_bits: usize,
+
+    /// The [`pcs::Grinder`] that searches the proof-of-work nonce, e.g. one of the GPU grinders of
+    /// `starkom-pcs`. It must compute the proof-of-work hash of the hash backend of the proof.
+    ///
+    /// If `None`, the proof grinds on a single CPU core using [`pcs::CpuGrinder`].
+    ///
+    /// Not used if [`grinding_bits`](`Self::grinding_bits`) is 0.
+    pub grinder: Option<Arc<dyn pcs::Grinder>>,
 }
 
 pub trait CircuitView<F: Field, G: Field256<BaseField = F>> {
@@ -813,15 +816,11 @@ impl<F: Field, G: Field256<BaseField = F>> CircuitBuilder<F, G> {
         Ok(Circuit {
             num_rows: self.num_rows,
             num_columns: self.num_columns,
-            pcs_config: pcs::Options {
+            pcs_config: pcs::Requirements {
                 degree_bound,
                 security_bits: options.security_bits,
                 blowup_log2: options.blowup_log2,
                 grinding_bits: options.grinding_bits,
-
-                // The FRI settings aren't part of the circuit.
-                fold_rate: DEFAULT_FRI_FOLD_RATE,
-                max_rounds: pcs::MAX_FRI_ROUNDS,
             },
             blinded: options.blind,
             selectors,
@@ -1023,7 +1022,7 @@ impl<G: PrimeField256, H: Hasher<G>> Proof<G, G, H> {
 
 impl Name for proto::Proof {
     const NAME: &'static str = "Proof";
-    const PACKAGE: &'static str = "starkom.proto.plonk.v13";
+    const PACKAGE: &'static str = "starkom.proto.plonk.v14";
 
     /// Returns the type URL of the message, prefixed with `type.starkom.io` like the ones of the
     /// messages of `starkom-pcs`.
@@ -1047,8 +1046,8 @@ pub struct Circuit<F: Field, G: Field256<BaseField = F>> {
     /// Whether or not the circuit is blinded (see [`CircuitOptions::blind`]).
     blinded: bool,
 
-    /// Configuration parameters for the underlying PCS.
-    pcs_config: pcs::Options,
+    /// The settings of the underlying PCS that all proofs must satisfy.
+    pcs_config: pcs::Requirements,
 
     /// Gate selectors.
     ///
@@ -1100,22 +1099,19 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         self.blinded
     }
 
-    /// Returns the settings of the underlying PCS.
-    ///
-    /// The FRI settings, which aren't part of the circuit, are those of
-    /// [`Self::default_proof_options`].
-    pub fn pcs_config(&self) -> &pcs::Options {
+    pub fn pcs_config(&self) -> &pcs::Requirements {
         &self.pcs_config
     }
 
     /// Returns the default options of the proofs of this circuit: one FRI fold per round, no limit
-    /// on the number of FRI rounds, and the minimum number of grinding bits of the circuit (see
-    /// [`CircuitOptions::grinding_bits`]).
+    /// on the number of FRI rounds, the minimum number of grinding bits of the circuit, and
+    /// grinding on a single CPU core.
     pub fn default_proof_options(&self) -> ProofOptions {
         ProofOptions {
-            fri_fold_rate: self.pcs_config.fold_rate,
-            max_fri_rounds: self.pcs_config.max_rounds,
+            fri_fold_rate: DEFAULT_FRI_FOLD_RATE,
+            max_fri_rounds: pcs::MAX_FRI_ROUNDS,
             grinding_bits: self.pcs_config.grinding_bits,
+            grinder: None,
         }
     }
 
@@ -1285,13 +1281,14 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         )
     }
 
-    /// Builds a PCS committer with the given options and the circuit batch: the gate selectors, the
-    /// sigma polynomials, and the circuit area selector, all over the base field `F`.
+    /// Builds a PCS committer for the settings of the circuit with the circuit batch: the gate
+    /// selectors, the sigma polynomials, and the circuit area selector, all over the base field
+    /// `F`.
     ///
     /// The circuit batch doesn't depend on the [proof-specific settings](`ProofOptions`), so
     /// neither does the circuit commitment.
-    fn make_committer<H: Hasher<G>>(&self, options: pcs::Options) -> pcs::Committer<G, H> {
-        let mut committer = pcs::Committer::<G, H>::new(options);
+    fn make_committer<H: Hasher<G>>(&self) -> pcs::Committer<G, H> {
+        let mut committer = pcs::Committer::<G, H>::new(self.pcs_config);
         committer.add_base_batch(
             self.selectors
                 .iter()
@@ -1719,43 +1716,44 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
             .collect()
     }
 
-    /// Builds the final PCS configuration combining the [settings of the circuit](`CircuitOptions`)
-    /// with the [proof-specific ones](`ProofOptions`).
+    /// Builds the PCS configuration of a proof, combining the
+    /// [settings of the circuit](`CircuitOptions`) with the [proof-specific ones](`ProofOptions`)
+    /// and grinding with a [`pcs::CpuGrinder`] of `H` if the latter don't specify a grinder.
     ///
-    /// Returns an error if the specified `options` are invalid as per [`pcs::Options::validate`],
-    /// or if they don't satisfy those of the circuit (for example if
-    /// [`grinding_bits`](`ProofOptions::grinding_bits`) is insufficient).
-    fn proof_pcs_config(&self, options: &ProofOptions) -> Result<pcs::Options> {
-        let config = pcs::Options {
+    /// The PCS checks that the result is valid and that it satisfies the settings of the circuit
+    /// when proving (see [`pcs::Prover::prove`]).
+    fn proof_pcs_config<H: Hasher<G> + 'static>(&self, options: &ProofOptions) -> pcs::Options {
+        let grinder = options
+            .grinder
+            .clone()
+            .unwrap_or_else(|| Arc::new(pcs::CpuGrinder::<G, H>::default()));
+        pcs::Options {
+            degree_bound: self.pcs_config.degree_bound,
+            security_bits: self.pcs_config.security_bits,
+            blowup_log2: self.pcs_config.blowup_log2,
             fold_rate: options.fri_fold_rate,
             max_rounds: options.max_fri_rounds,
             grinding_bits: options.grinding_bits,
-            ..self.pcs_config
-        };
-        config.validate::<G>()?;
-        if !config.satisfies(&self.pcs_config) {
-            return Err(anyhow!(
-                "too few grinding bits (got {}, the circuit requires at least {})",
-                options.grinding_bits,
-                self.pcs_config.grinding_bits
-            ));
+            grinder: Some(grinder),
         }
-        Ok(config)
     }
 
     /// Proves correctness of the given witness with the given options, or returns an error in case
-    /// of a constraint violation or of invalid options.
+    /// of a constraint violation, of invalid options, or of a failure of the grinder.
     ///
     /// Use [`Self::default_proof_options`] for the defaults of the circuit. The proof verifies
     /// against this circuit with any valid options, as long as they have at least as many
     /// grinding bits as the circuit requires (see [`ProofOptions`]). The options only affect the
     /// size of the proof and the costs of proving and verifying it.
-    pub fn prove<H: Hasher<G>>(
+    ///
+    /// Proving is asynchronous because the proof-of-work search of the grinder is (see
+    /// [`ProofOptions::grinder`]).
+    pub async fn prove<H: Hasher<G> + 'static>(
         &self,
         mut witness: Witness<F>,
         options: &ProofOptions,
     ) -> Result<Proof<F, G, H>> {
-        let pcs_config = self.proof_pcs_config(options)?;
+        let pcs_config = self.proof_pcs_config::<H>(options);
 
         if self.blinded {
             witness.blind();
@@ -1784,7 +1782,7 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
             ));
         }
 
-        let mut committer = self.make_committer::<H>(pcs_config);
+        let mut committer = self.make_committer::<H>();
 
         let columns = witness.clone().encode();
         committer.add_base_batch(
@@ -1879,14 +1877,15 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
         let xi = H::challenge(*DST_XI, &[committer.transcript_hash()]);
 
         let (commitment, prover) = committer.commit();
-        let inner_proof = prover.prove(BTreeSet::from_iter(
+        let points = BTreeSet::from_iter(
             get_rotation_set(self.gates.iter().map(|(constraint, _)| constraint))
                 .into_iter()
                 .map(|rotation| {
                     xi * if rotation < 0 { omega_inv } else { omega }
                         .pow_small(rotation.unsigned_abs())
                 }),
-        ));
+        );
+        let inner_proof = prover.prove(&pcs_config, points).await?;
 
         Ok(Proof {
             public_inputs,
@@ -1897,7 +1896,7 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
     }
 
     pub fn to_compressed<H: Hasher<G>>(self) -> CompressedCircuit<F, G, H> {
-        let committer = self.make_committer::<H>(self.pcs_config);
+        let committer = self.make_committer::<H>();
         CompressedCircuit {
             num_rows: self.num_rows,
             num_columns: self.num_columns,
@@ -1916,7 +1915,7 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
     }
 
     pub fn as_compressed<H: Hasher<G>>(&self) -> CompressedCircuit<F, G, H> {
-        let committer = self.make_committer::<H>(self.pcs_config);
+        let committer = self.make_committer::<H>();
         CompressedCircuit {
             num_rows: self.num_rows,
             num_columns: self.num_columns,
@@ -2198,8 +2197,8 @@ pub struct CompressedCircuit<F: Field, G: Field256<BaseField = F>, H: Hasher<G>>
     /// Whether or not the circuit is blinded (see [`CircuitOptions::blind`]).
     blinded: bool,
 
-    /// Configuration parameters for the underlying PCS.
-    pcs_config: pcs::Options,
+    /// The settings of the underlying PCS that all proofs must satisfy.
+    pcs_config: pcs::Requirements,
 
     /// Gates used in the circuit: the first component of each pair is the gate constraint and the
     /// second component is the set of instances of that gate across the circuit.
@@ -2231,7 +2230,7 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
         self.blinded
     }
 
-    pub fn pcs_config(&self) -> &pcs::Options {
+    pub fn pcs_config(&self) -> &pcs::Requirements {
         &self.pcs_config
     }
 
@@ -2805,6 +2804,7 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
 mod tests {
     use super::*;
     use crate::expr::var;
+    use crate::utils::block_on;
     use crate::witness::WitnessView;
     use starkom_bluesky::{Scalar as BS, from_const};
     use starkom_goldilocks::{GL, GL4};
@@ -2871,7 +2871,7 @@ mod tests {
 
     // This function tests the circuit from Vitalik's PLONK tutorial,
     // https://vitalik.eth.limo/general/2019/09/22/plonk.html#how-plonk-works.
-    fn test_vitalik_circuit_impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>>(
+    fn test_vitalik_circuit_impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G> + 'static>(
         canonicalize_constraints: bool,
         blowup_log2: usize,
         blind: bool,
@@ -2913,7 +2913,7 @@ mod tests {
         witness.set(cell(2, 0), 3u8.into());
         witness.set(cell(2, 1), 35u8.into());
         assert!(circuit.check_witness(&witness).is_ok());
-        let proof = circuit.prove::<H>(witness, &circuit.default_proof_options())?;
+        let proof = block_on(circuit.prove::<H>(witness, &circuit.default_proof_options()))?;
         assert_eq!(proof.pcs_config().degree_bound, expected_degree_bound);
         assert_eq!(proof.pcs_config().blowup_log2, blowup_log2);
         assert_eq!(
@@ -2938,12 +2938,12 @@ mod tests {
         assert!(
             test_vitalik_circuit_impl::<BS, BS, Sha2Hash<BS>>(true, 1, false, 4, 17, c).is_ok()
         );
-        let c = parse_hash("0x3874914bb99178730b56609b7cf8649c63521642f174f1c43e8a8c77decda9e7");
+        let c = parse_hash("0x16f60a492dfd369df3251b8458c2e2c2db7920159f97f91e9387ac9109be1216");
         assert!(
-            test_vitalik_circuit_impl::<BS, BS, Sha2Hash<BS>>(false, 1, true, 256, 22, c).is_ok()
+            test_vitalik_circuit_impl::<BS, BS, Sha2Hash<BS>>(false, 1, true, 512, 22, c).is_ok()
         );
         assert!(
-            test_vitalik_circuit_impl::<BS, BS, Sha2Hash<BS>>(true, 1, true, 256, 22, c).is_ok()
+            test_vitalik_circuit_impl::<BS, BS, Sha2Hash<BS>>(true, 1, true, 512, 22, c).is_ok()
         );
     }
 
@@ -2956,12 +2956,12 @@ mod tests {
         assert!(
             test_vitalik_circuit_impl::<GL, GL4, Sha2Hash<GL4>>(true, 1, false, 4, 17, c).is_ok()
         );
-        let c = parse_hash("0x68ee1cfdfa3a715d14e171b2cebf79fc8963eeb233faaa865b8b4f57d886ad8a");
+        let c = parse_hash("0x05cc4459c489ac02cf616fa23f901517a70832ed76b6fe12d59848d8c567ac9d");
         assert!(
-            test_vitalik_circuit_impl::<GL, GL4, Sha2Hash<GL4>>(false, 1, true, 256, 23, c).is_ok()
+            test_vitalik_circuit_impl::<GL, GL4, Sha2Hash<GL4>>(false, 1, true, 512, 23, c).is_ok()
         );
         assert!(
-            test_vitalik_circuit_impl::<GL, GL4, Sha2Hash<GL4>>(true, 1, true, 256, 23, c).is_ok()
+            test_vitalik_circuit_impl::<GL, GL4, Sha2Hash<GL4>>(true, 1, true, 512, 23, c).is_ok()
         );
     }
 
@@ -2976,13 +2976,13 @@ mod tests {
             test_vitalik_circuit_impl::<BS, BS, Keccak256Hash<BS>>(true, 1, false, 4, 17, c)
                 .is_ok()
         );
-        let c = parse_hash("0x221855b73b09f5c9e1a2e532534e101390550ae09449b1ed29eca8b18aafb9e2");
+        let c = parse_hash("0x61e3a1f2a5871210932b70796a30f1f2b42f997e4fc64a1be1526669d750157f");
         assert!(
-            test_vitalik_circuit_impl::<BS, BS, Keccak256Hash<BS>>(false, 1, true, 256, 22, c)
+            test_vitalik_circuit_impl::<BS, BS, Keccak256Hash<BS>>(false, 1, true, 512, 22, c)
                 .is_ok()
         );
         assert!(
-            test_vitalik_circuit_impl::<BS, BS, Keccak256Hash<BS>>(true, 1, true, 256, 22, c)
+            test_vitalik_circuit_impl::<BS, BS, Keccak256Hash<BS>>(true, 1, true, 512, 22, c)
                 .is_ok()
         );
     }
@@ -2998,13 +2998,13 @@ mod tests {
             test_vitalik_circuit_impl::<GL, GL4, Keccak256Hash<GL4>>(true, 1, false, 4, 17, c)
                 .is_ok()
         );
-        let c = parse_hash("0x2791a00c7ec8c5b7d4eac400e53d126db196d6120e3b082bac6403452ef9f444");
+        let c = parse_hash("0x0f32b46f58f296a63ea54359febca3efa335e067f3684acf738d6a6cea02eb40");
         assert!(
-            test_vitalik_circuit_impl::<GL, GL4, Keccak256Hash<GL4>>(false, 1, true, 256, 23, c)
+            test_vitalik_circuit_impl::<GL, GL4, Keccak256Hash<GL4>>(false, 1, true, 512, 23, c)
                 .is_ok()
         );
         assert!(
-            test_vitalik_circuit_impl::<GL, GL4, Keccak256Hash<GL4>>(true, 1, true, 256, 23, c)
+            test_vitalik_circuit_impl::<GL, GL4, Keccak256Hash<GL4>>(true, 1, true, 512, 23, c)
                 .is_ok()
         );
     }
@@ -3018,12 +3018,12 @@ mod tests {
         assert!(
             test_vitalik_circuit_impl::<BS, BS, Sha2Hash<BS>>(true, 2, false, 4, 17, c).is_ok()
         );
-        let c = parse_hash("0xca7f024475d882ab88e97cef2e34449a36857f01e30c3ba66c521738d1a3ad74");
+        let c = parse_hash("0x200cef566677a060c9f15f362c8781dce296378679afdaab276fe1e88eba8e5e");
         assert!(
-            test_vitalik_circuit_impl::<BS, BS, Sha2Hash<BS>>(false, 2, true, 128, 22, c).is_ok()
+            test_vitalik_circuit_impl::<BS, BS, Sha2Hash<BS>>(false, 2, true, 256, 22, c).is_ok()
         );
         assert!(
-            test_vitalik_circuit_impl::<BS, BS, Sha2Hash<BS>>(true, 2, true, 128, 22, c).is_ok()
+            test_vitalik_circuit_impl::<BS, BS, Sha2Hash<BS>>(true, 2, true, 256, 22, c).is_ok()
         );
     }
 
@@ -3036,12 +3036,12 @@ mod tests {
         assert!(
             test_vitalik_circuit_impl::<GL, GL4, Sha2Hash<GL4>>(true, 2, false, 4, 17, c).is_ok()
         );
-        let c = parse_hash("0xe939cc71a8bc5951e3eb50859cb1c2c1f77c2e494728e936ff06f301b2d464c5");
+        let c = parse_hash("0xbc3e61e2978a32bd6f86b854996fbb8715b168e626057a83b0f7852748f855f4");
         assert!(
-            test_vitalik_circuit_impl::<GL, GL4, Sha2Hash<GL4>>(false, 2, true, 128, 23, c).is_ok()
+            test_vitalik_circuit_impl::<GL, GL4, Sha2Hash<GL4>>(false, 2, true, 256, 23, c).is_ok()
         );
         assert!(
-            test_vitalik_circuit_impl::<GL, GL4, Sha2Hash<GL4>>(true, 2, true, 128, 23, c).is_ok()
+            test_vitalik_circuit_impl::<GL, GL4, Sha2Hash<GL4>>(true, 2, true, 256, 23, c).is_ok()
         );
     }
 
@@ -3056,13 +3056,13 @@ mod tests {
             test_vitalik_circuit_impl::<BS, BS, Keccak256Hash<BS>>(true, 2, false, 4, 17, c)
                 .is_ok()
         );
-        let c = parse_hash("0xed353f3eec35bd94fe35ed6b738028cd213663446ee0a0eabc7a640b6de4c02c");
+        let c = parse_hash("0x45efd757aafb36e57a314e4a6dbdff5369efb91502572e56a5f4c2f5177d4609");
         assert!(
-            test_vitalik_circuit_impl::<BS, BS, Keccak256Hash<BS>>(false, 2, true, 128, 22, c)
+            test_vitalik_circuit_impl::<BS, BS, Keccak256Hash<BS>>(false, 2, true, 256, 22, c)
                 .is_ok()
         );
         assert!(
-            test_vitalik_circuit_impl::<BS, BS, Keccak256Hash<BS>>(true, 2, true, 128, 22, c)
+            test_vitalik_circuit_impl::<BS, BS, Keccak256Hash<BS>>(true, 2, true, 256, 22, c)
                 .is_ok()
         );
     }
@@ -3078,13 +3078,13 @@ mod tests {
             test_vitalik_circuit_impl::<GL, GL4, Keccak256Hash<GL4>>(true, 2, false, 4, 17, c)
                 .is_ok()
         );
-        let c = parse_hash("0x58d79bf08258beffed986ed8876ca43c85b43b5faf439940b921ff3ae915aa38");
+        let c = parse_hash("0x5cb54f90aadb74457d408440173ecdf4cd16f3f299279f841a0869f0e09fb907");
         assert!(
-            test_vitalik_circuit_impl::<GL, GL4, Keccak256Hash<GL4>>(false, 2, true, 128, 23, c)
+            test_vitalik_circuit_impl::<GL, GL4, Keccak256Hash<GL4>>(false, 2, true, 256, 23, c)
                 .is_ok()
         );
         assert!(
-            test_vitalik_circuit_impl::<GL, GL4, Keccak256Hash<GL4>>(true, 2, true, 128, 23, c)
+            test_vitalik_circuit_impl::<GL, GL4, Keccak256Hash<GL4>>(true, 2, true, 256, 23, c)
                 .is_ok()
         );
     }
@@ -3098,12 +3098,12 @@ mod tests {
         assert!(
             test_vitalik_circuit_impl::<BS, BS, Sha2Hash<BS>>(true, 3, false, 4, 17, c).is_ok()
         );
-        let c = parse_hash("0x490c6c69659224c08a8bd8a1a7631a995cd698cae763d5ca4ddb9688d062fd62");
+        let c = parse_hash("0xa8d9eb51b1e0141c02a57ec5add4670fe71a190e5d240821a7ab2cee2136ed91");
         assert!(
-            test_vitalik_circuit_impl::<BS, BS, Sha2Hash<BS>>(false, 3, true, 64, 26, c).is_ok()
+            test_vitalik_circuit_impl::<BS, BS, Sha2Hash<BS>>(false, 3, true, 128, 25, c).is_ok()
         );
         assert!(
-            test_vitalik_circuit_impl::<BS, BS, Sha2Hash<BS>>(true, 3, true, 64, 26, c).is_ok()
+            test_vitalik_circuit_impl::<BS, BS, Sha2Hash<BS>>(true, 3, true, 128, 25, c).is_ok()
         );
     }
 
@@ -3116,12 +3116,12 @@ mod tests {
         assert!(
             test_vitalik_circuit_impl::<GL, GL4, Sha2Hash<GL4>>(true, 3, false, 4, 17, c).is_ok()
         );
-        let c = parse_hash("0x649e0a30be12a68a298346ac25c37d956dd39cf90734b1fc77dde4ff6a4f5cc9");
+        let c = parse_hash("0x320ee599700518a094554a1f265dbeed5ce01748d098cbcf578994565f6d26cb");
         assert!(
-            test_vitalik_circuit_impl::<GL, GL4, Sha2Hash<GL4>>(false, 3, true, 64, 27, c).is_ok()
+            test_vitalik_circuit_impl::<GL, GL4, Sha2Hash<GL4>>(false, 3, true, 128, 26, c).is_ok()
         );
         assert!(
-            test_vitalik_circuit_impl::<GL, GL4, Sha2Hash<GL4>>(true, 3, true, 64, 27, c).is_ok()
+            test_vitalik_circuit_impl::<GL, GL4, Sha2Hash<GL4>>(true, 3, true, 128, 26, c).is_ok()
         );
     }
 
@@ -3136,13 +3136,13 @@ mod tests {
             test_vitalik_circuit_impl::<BS, BS, Keccak256Hash<BS>>(true, 3, false, 4, 17, c)
                 .is_ok()
         );
-        let c = parse_hash("0x6cff59a9db40aa47a7c131662154ccc54fb4e35eeaee1f7efb41856e480bfc45");
+        let c = parse_hash("0x77b9f0d57c534ef83c8cf4e482646d261eb484f6f3caa63e360143aaaf8634c3");
         assert!(
-            test_vitalik_circuit_impl::<BS, BS, Keccak256Hash<BS>>(false, 3, true, 64, 26, c)
+            test_vitalik_circuit_impl::<BS, BS, Keccak256Hash<BS>>(false, 3, true, 128, 25, c)
                 .is_ok()
         );
         assert!(
-            test_vitalik_circuit_impl::<BS, BS, Keccak256Hash<BS>>(true, 3, true, 64, 26, c)
+            test_vitalik_circuit_impl::<BS, BS, Keccak256Hash<BS>>(true, 3, true, 128, 25, c)
                 .is_ok()
         );
     }
@@ -3158,20 +3158,24 @@ mod tests {
             test_vitalik_circuit_impl::<GL, GL4, Keccak256Hash<GL4>>(true, 3, false, 4, 17, c)
                 .is_ok()
         );
-        let c = parse_hash("0xec6aec9cb67616eccfe67e85f7e41e444d2ffae98fb9bf81c42716966ceebe28");
+        let c = parse_hash("0x72b40757e032e6661a4cdbe848ab66cad8f59f9c5bd0e8d2bc10842b6f258f19");
         assert!(
-            test_vitalik_circuit_impl::<GL, GL4, Keccak256Hash<GL4>>(false, 3, true, 64, 27, c)
+            test_vitalik_circuit_impl::<GL, GL4, Keccak256Hash<GL4>>(false, 3, true, 128, 26, c)
                 .is_ok()
         );
         assert!(
-            test_vitalik_circuit_impl::<GL, GL4, Keccak256Hash<GL4>>(true, 3, true, 64, 27, c)
+            test_vitalik_circuit_impl::<GL, GL4, Keccak256Hash<GL4>>(true, 3, true, 128, 26, c)
                 .is_ok()
         );
     }
 
     /// A slight variation of Vitalik's circuit. This one proves knowledge of three numbers x, y,
     /// and z such that x^3 + xy + 5 = z. Valid combinations are (3, 4, 44) and (4, 3, 81).
-    fn test_vitalik_circuit_variation<F: Field, G: Field256<BaseField = F>, H: Hasher<G>>(
+    fn test_vitalik_circuit_variation<
+        F: Field,
+        G: Field256<BaseField = F>,
+        H: Hasher<G> + 'static,
+    >(
         canonicalize_constraints: bool,
         blowup_log2: usize,
         blind: bool,
@@ -3229,7 +3233,7 @@ mod tests {
         witness.set(cell(3, 1), 4u8.into());
         witness.set(cell(3, 2), 44u8.into());
         assert!(circuit.check_witness(&witness).is_ok());
-        let proof = circuit.prove::<H>(witness, &circuit.default_proof_options())?;
+        let proof = block_on(circuit.prove::<H>(witness, &circuit.default_proof_options()))?;
         assert_eq!(proof.pcs_config().degree_bound, expected_degree_bound);
         assert_eq!(proof.pcs_config().blowup_log2, blowup_log2);
         assert_eq!(
@@ -3257,13 +3261,13 @@ mod tests {
             test_vitalik_circuit_variation::<BS, BS, Sha2Hash<BS>>(true, 1, false, 4, 20, c)
                 .is_ok()
         );
-        let c = parse_hash("0x278b49ff044bad2b27d0675183d892bdd9dd8583e260e33f2c09ed6713f3247c");
+        let c = parse_hash("0xbd9a36bfc8985cd0bea8737773f2611ef045d4360b2818dc6a10729e58bb62c1");
         assert!(
-            test_vitalik_circuit_variation::<BS, BS, Sha2Hash<BS>>(false, 1, true, 256, 25, c)
+            test_vitalik_circuit_variation::<BS, BS, Sha2Hash<BS>>(false, 1, true, 512, 25, c)
                 .is_ok()
         );
         assert!(
-            test_vitalik_circuit_variation::<BS, BS, Sha2Hash<BS>>(true, 1, true, 256, 25, c)
+            test_vitalik_circuit_variation::<BS, BS, Sha2Hash<BS>>(true, 1, true, 512, 25, c)
                 .is_ok()
         );
     }
@@ -3279,13 +3283,13 @@ mod tests {
             test_vitalik_circuit_variation::<GL, GL4, Sha2Hash<GL4>>(true, 1, false, 4, 20, c)
                 .is_ok()
         );
-        let c = parse_hash("0xd2d12ff566c124df52858f9e93f81744f4912da6b0f8f97e084982fcfef52982");
+        let c = parse_hash("0xc1cded7d04e31b9aa1340d4883395b634eb2e5593eaba98c3c57ab686cdaead8");
         assert!(
-            test_vitalik_circuit_variation::<GL, GL4, Sha2Hash<GL4>>(false, 1, true, 256, 25, c)
+            test_vitalik_circuit_variation::<GL, GL4, Sha2Hash<GL4>>(false, 1, true, 512, 25, c)
                 .is_ok()
         );
         assert!(
-            test_vitalik_circuit_variation::<GL, GL4, Sha2Hash<GL4>>(true, 1, true, 256, 25, c)
+            test_vitalik_circuit_variation::<GL, GL4, Sha2Hash<GL4>>(true, 1, true, 512, 25, c)
                 .is_ok()
         );
     }
@@ -3301,13 +3305,13 @@ mod tests {
             test_vitalik_circuit_variation::<BS, BS, Sha2Hash<BS>>(true, 2, false, 4, 20, c)
                 .is_ok()
         );
-        let c = parse_hash("0xaa379c376de2dc63538a2dfe80d566d73062b222a2c9fbd1109d9f37b9bba56a");
+        let c = parse_hash("0x968a8b32257b2a6a25e6be8a6989da592dcb3792326f1d3d546a176a230757d1");
         assert!(
-            test_vitalik_circuit_variation::<BS, BS, Sha2Hash<BS>>(false, 2, true, 128, 25, c)
+            test_vitalik_circuit_variation::<BS, BS, Sha2Hash<BS>>(false, 2, true, 256, 25, c)
                 .is_ok()
         );
         assert!(
-            test_vitalik_circuit_variation::<BS, BS, Sha2Hash<BS>>(true, 2, true, 128, 25, c)
+            test_vitalik_circuit_variation::<BS, BS, Sha2Hash<BS>>(true, 2, true, 256, 25, c)
                 .is_ok()
         );
     }
@@ -3323,13 +3327,13 @@ mod tests {
             test_vitalik_circuit_variation::<GL, GL4, Sha2Hash<GL4>>(true, 2, false, 4, 20, c)
                 .is_ok()
         );
-        let c = parse_hash("0x840a4ad7b540a0ba59e3d7851549527608958cd7f2251cdbd5b52213471d30eb");
+        let c = parse_hash("0x99b72751f89e039dd11844218aa9404ab111f88e938bd8b759f7c972082ca028");
         assert!(
-            test_vitalik_circuit_variation::<GL, GL4, Sha2Hash<GL4>>(false, 2, true, 128, 25, c)
+            test_vitalik_circuit_variation::<GL, GL4, Sha2Hash<GL4>>(false, 2, true, 256, 25, c)
                 .is_ok()
         );
         assert!(
-            test_vitalik_circuit_variation::<GL, GL4, Sha2Hash<GL4>>(true, 2, true, 128, 25, c)
+            test_vitalik_circuit_variation::<GL, GL4, Sha2Hash<GL4>>(true, 2, true, 256, 25, c)
                 .is_ok()
         );
     }
@@ -3470,16 +3474,19 @@ mod tests {
 
     /// Builds Vitalik's circuit over any field and proves it with a valid witness and the default
     /// proof options of the circuit.
-    fn prove_generic_vitalik_circuit<F: Field, G: Field256<BaseField = F>, H: Hasher<G>>(
+    fn prove_generic_vitalik_circuit<
+        F: Field,
+        G: Field256<BaseField = F>,
+        H: Hasher<G> + 'static,
+    >(
         options: CircuitOptions,
     ) -> (CompressedCircuit<F, G, H>, Proof<F, G, H>) {
         let circuit = build_generic_vitalik_circuit::<F, G>(options);
-        let proof = circuit
-            .prove(
-                make_vitalik_witness(&circuit),
-                &circuit.default_proof_options(),
-            )
-            .unwrap();
+        let proof = block_on(circuit.prove(
+            make_vitalik_witness(&circuit),
+            &circuit.default_proof_options(),
+        ))
+        .unwrap();
         (circuit.to_compressed(), proof)
     }
 
@@ -3815,15 +3822,15 @@ mod tests {
             ..vitalik_circuit_options()
         });
         let mut proto = circuit.to_proto();
-        // 8 grinding bits save 8 queries and 8 blinding rows, so 128 rows would be enough, but the
-        // circuit keeps its 256.
+        // 8 grinding bits save 16 queries and 16 blinding rows, so 256 rows would be enough, but
+        // the circuit keeps its 512.
         proto.pcs_config.as_mut().unwrap().grinding_bits = 8;
         let circuit = Circuit::<BS, BS>::from_proto(&proto).unwrap();
         let witness = make_vitalik_witness(&circuit);
-        let proof = circuit
-            .prove::<Sha2Hash<BS>>(witness, &circuit.default_proof_options())
-            .unwrap();
-        assert_eq!(circuit.pcs_config().degree_bound, 256);
+        let proof =
+            block_on(circuit.prove::<Sha2Hash<BS>>(witness, &circuit.default_proof_options()))
+                .unwrap();
+        assert_eq!(circuit.pcs_config().degree_bound, 512);
         assert!(circuit.verify(&proof).is_ok());
     }
 
@@ -3854,9 +3861,9 @@ mod tests {
         witness.set(cell(1, 2), from_const(35));
         witness.set(cell(2, 0), from_const(3));
         witness.set(cell(2, 1), from_const(35));
-        let proof = circuit
-            .prove::<Sha2Hash<BS>>(witness, &circuit.default_proof_options())
-            .unwrap();
+        let proof =
+            block_on(circuit.prove::<Sha2Hash<BS>>(witness, &circuit.default_proof_options()))
+                .unwrap();
         let circuit = Circuit::<BS, BS>::from_proto(&circuit.to_proto()).unwrap();
         let public_inputs = circuit.verify(&proof).unwrap();
         assert_eq!(public_inputs.len(), 2);
@@ -3992,16 +3999,16 @@ mod tests {
 
     #[test]
     fn test_blinded_circuit_with_grinding() {
-        // 8 grinding bits bring the queries from 128 down to 120, so the 3 rows and the 123
-        // blinding rows fit in 128 rather than 256.
+        // 8 grinding bits bring the queries from 257 down to 241, so the 3 rows and the 244
+        // blinding rows fit in 256 rather than 512.
         let (circuit, proof) = prove_vitalik_circuit_with_options(CircuitOptions {
             grinding_bits: 8,
             blind: true,
             ..vitalik_circuit_options()
         });
-        assert_eq!(circuit.pcs_config().degree_bound, 128);
+        assert_eq!(circuit.pcs_config().degree_bound, 256);
         assert_eq!(circuit.pcs_config().grinding_bits, 8);
-        assert_eq!(proof.pcs_config(), circuit.pcs_config());
+        assert_eq!(proof.pcs_config().requirements(), *circuit.pcs_config());
         let public_inputs = circuit.verify(&proof).unwrap();
         assert_eq!(public_inputs.len(), 2);
         assert_eq!(public_inputs[&cell(2, 0)], from_const(3));
@@ -4041,14 +4048,11 @@ mod tests {
             grinding_bits: 8,
             ..vitalik_circuit_options()
         });
-        assert_eq!(
-            circuit.default_proof_options(),
-            ProofOptions {
-                fri_fold_rate: 1,
-                max_fri_rounds: pcs::MAX_FRI_ROUNDS,
-                grinding_bits: 8,
-            }
-        );
+        let options = circuit.default_proof_options();
+        assert_eq!(options.fri_fold_rate, 1);
+        assert_eq!(options.max_fri_rounds, pcs::MAX_FRI_ROUNDS);
+        assert_eq!(options.grinding_bits, 8);
+        assert!(options.grinder.is_none());
     }
 
     #[test]
@@ -4061,15 +4065,17 @@ mod tests {
             fri_fold_rate: 2,
             max_fri_rounds: 1,
             grinding_bits: 12,
+            grinder: None,
         };
-        let proof = circuit
-            .prove::<Sha2Hash<BS>>(make_vitalik_witness(&circuit), &options)
-            .unwrap();
+        let proof =
+            block_on(circuit.prove::<Sha2Hash<BS>>(make_vitalik_witness(&circuit), &options))
+                .unwrap();
+        let pcs_config = proof.pcs_config();
+        assert_eq!(pcs_config.fold_rate, 2);
+        assert_eq!(pcs_config.max_rounds, 1);
         assert_eq!(
-            *proof.pcs_config(),
-            pcs::Options {
-                fold_rate: 2,
-                max_rounds: 1,
+            pcs_config.requirements(),
+            pcs::Requirements {
                 grinding_bits: 12,
                 ..*circuit.pcs_config()
             }
@@ -4083,9 +4089,9 @@ mod tests {
         proof_options: ProofOptions,
     ) {
         let circuit = build_vitalik_circuit_with_options(circuit_options);
-        let proof = circuit
-            .prove::<Sha2Hash<BS>>(make_vitalik_witness(&circuit), &proof_options)
-            .unwrap();
+        let proof =
+            block_on(circuit.prove::<Sha2Hash<BS>>(make_vitalik_witness(&circuit), &proof_options))
+                .unwrap();
         let public_inputs = circuit
             .to_compressed::<Sha2Hash<BS>>()
             .verify(&proof)
@@ -4112,6 +4118,7 @@ mod tests {
                         fri_fold_rate: 1,
                         max_fri_rounds: pcs::MAX_FRI_ROUNDS,
                         grinding_bits,
+                        grinder: None,
                     },
                 );
             }
@@ -4132,6 +4139,7 @@ mod tests {
                     fri_fold_rate: 2,
                     max_fri_rounds: pcs::MAX_FRI_ROUNDS,
                     grinding_bits: 8,
+                    grinder: None,
                 },
             );
             test_proof_with_proof_options_is_accepted_impl(
@@ -4140,6 +4148,7 @@ mod tests {
                     fri_fold_rate: 1,
                     max_fri_rounds: 1,
                     grinding_bits: 8,
+                    grinder: None,
                 },
             );
             test_proof_with_proof_options_is_accepted_impl(
@@ -4148,6 +4157,7 @@ mod tests {
                     fri_fold_rate: 1,
                     max_fri_rounds: 0,
                     grinding_bits: 8,
+                    grinder: None,
                 },
             );
             test_proof_with_proof_options_is_accepted_impl(
@@ -4156,9 +4166,26 @@ mod tests {
                     fri_fold_rate: 2,
                     max_fri_rounds: 1,
                     grinding_bits: 16,
+                    grinder: None,
                 },
             );
         }
+    }
+
+    #[test]
+    fn test_proof_with_grinder_is_accepted() {
+        test_proof_with_proof_options_is_accepted_impl(
+            CircuitOptions {
+                grinding_bits: 8,
+                ..vitalik_circuit_options()
+            },
+            ProofOptions {
+                fri_fold_rate: 1,
+                max_fri_rounds: pcs::MAX_FRI_ROUNDS,
+                grinding_bits: 16,
+                grinder: Some(Arc::new(pcs::CpuGrinder::<BS, Sha2Hash<BS>>::default())),
+            },
+        );
     }
 
     /// Builds Vitalik's circuit with 8 grinding bits and checks that proving it with
@@ -4168,7 +4195,8 @@ mod tests {
             grinding_bits: 8,
             ..vitalik_circuit_options()
         });
-        let result = circuit.prove::<Sha2Hash<BS>>(make_vitalik_witness(&circuit), &proof_options);
+        let result =
+            block_on(circuit.prove::<Sha2Hash<BS>>(make_vitalik_witness(&circuit), &proof_options));
         assert!(result.is_err());
     }
 
@@ -4178,6 +4206,18 @@ mod tests {
             fri_fold_rate: 1,
             max_fri_rounds: pcs::MAX_FRI_ROUNDS,
             grinding_bits: 7,
+            grinder: None,
+        });
+    }
+
+    #[test]
+    fn test_grinder_of_another_hash_backend_is_rejected() {
+        // The proof uses SHA2, so the Keccak-256 nonce fails its proof of work.
+        test_invalid_proof_options_are_rejected_impl(ProofOptions {
+            fri_fold_rate: 1,
+            max_fri_rounds: pcs::MAX_FRI_ROUNDS,
+            grinding_bits: 16,
+            grinder: Some(Arc::new(pcs::CpuGrinder::<BS, Keccak256Hash<BS>>::default())),
         });
     }
 
@@ -4187,16 +4227,19 @@ mod tests {
             fri_fold_rate: 0,
             max_fri_rounds: pcs::MAX_FRI_ROUNDS,
             grinding_bits: 8,
+            grinder: None,
         });
         test_invalid_proof_options_are_rejected_impl(ProofOptions {
             fri_fold_rate: 1,
             max_fri_rounds: pcs::MAX_FRI_ROUNDS + 1,
             grinding_bits: 8,
+            grinder: None,
         });
         test_invalid_proof_options_are_rejected_impl(ProofOptions {
             fri_fold_rate: 1,
             max_fri_rounds: pcs::MAX_FRI_ROUNDS,
             grinding_bits: pcs::PROOF_OF_WORK_BITS + 1,
+            grinder: None,
         });
     }
 
@@ -4318,16 +4361,19 @@ mod tests {
         Proof<BS, BS, Sha2Hash<BS>>,
     ) {
         let circuit = build_partially_permuted_circuit::<BS, BS>(vitalik_circuit_options());
-        let proof = circuit
-            .prove(
-                make_partially_permuted_witness(&circuit),
-                &circuit.default_proof_options(),
-            )
-            .unwrap();
+        let proof = block_on(circuit.prove(
+            make_partially_permuted_witness(&circuit),
+            &circuit.default_proof_options(),
+        ))
+        .unwrap();
         (circuit.to_compressed(), proof)
     }
 
-    fn test_partially_permuted_circuit_impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>>(
+    fn test_partially_permuted_circuit_impl<
+        F: Field,
+        G: Field256<BaseField = F>,
+        H: Hasher<G> + 'static,
+    >(
         blind: bool,
         expected_degree_bound: usize,
         expected_num_polys: usize,
@@ -4338,9 +4384,8 @@ mod tests {
             ..vitalik_circuit_options()
         });
         let witness = make_partially_permuted_witness(&circuit);
-        let proof = circuit
-            .prove::<H>(witness, &circuit.default_proof_options())
-            .unwrap();
+        let proof =
+            block_on(circuit.prove::<H>(witness, &circuit.default_proof_options())).unwrap();
         let circuit = circuit.to_compressed::<H>();
         let public_inputs = circuit.verify(&proof).unwrap();
         assert_eq!(circuit.permuted_columns(), [1, 3]);
@@ -4364,9 +4409,9 @@ mod tests {
         );
         test_partially_permuted_circuit_impl::<BS, BS, Sha2Hash<BS>>(
             true,
-            256,
+            512,
             20,
-            parse_hash("0x4c9bf7e34271c0091e6015044a26e61e63fb40421abdc76d48c5a74ddaea6db1"),
+            parse_hash("0xdf5f132029ea712f8f3897198eb9c648a41d9f567e1b7a501547240e56f0be38"),
         );
     }
 
@@ -4380,9 +4425,9 @@ mod tests {
         );
         test_partially_permuted_circuit_impl::<GL, GL4, Sha2Hash<GL4>>(
             true,
-            256,
+            512,
             20,
-            parse_hash("0xa5da5da8657d23100f5c718d9e92463bebdaedd99130f8b5a0a124d2cd54372c"),
+            parse_hash("0xea13bfa68da3d3dc016ef4ab6bab211832cff3cd40d6d329b3cb0e79df306cd0"),
         );
     }
 
@@ -4396,9 +4441,9 @@ mod tests {
         );
         test_partially_permuted_circuit_impl::<BS, BS, Keccak256Hash<BS>>(
             true,
-            256,
+            512,
             20,
-            parse_hash("0x8307d6193ead8d8e54b436ea7b2a01defa7fd32d18129d4650a90f2a2e41e43e"),
+            parse_hash("0x095d2fbe00dd6435139ec0e649848f8434208c8e832979a921a1f36e01c47d51"),
         );
     }
 
@@ -4417,7 +4462,8 @@ mod tests {
         let mut witness = make_partially_permuted_witness(&circuit);
         witness.set(cell(1, 2), from_const(9));
         witness.set(cell(1, 3), from_const(13));
-        let result = circuit.prove::<Sha2Hash<BS>>(witness, &circuit.default_proof_options());
+        let result =
+            block_on(circuit.prove::<Sha2Hash<BS>>(witness, &circuit.default_proof_options()));
         assert!(result.is_err());
     }
 
@@ -4444,9 +4490,9 @@ mod tests {
         witness.set(cell(0, 0), from_const(3));
         witness.set(cell(0, 1), from_const(4));
         witness.set(cell(0, 2), from_const(12));
-        let proof = circuit
-            .prove::<Sha2Hash<BS>>(witness, &circuit.default_proof_options())
-            .unwrap();
+        let proof =
+            block_on(circuit.prove::<Sha2Hash<BS>>(witness, &circuit.default_proof_options()))
+                .unwrap();
         let public_inputs = circuit.verify(&proof).unwrap();
         assert!(circuit.permuted_columns().is_empty());
         let batches = proof.commitment.batches();
@@ -4472,9 +4518,9 @@ mod tests {
         witness.set(cell(0, 1), from_const(4));
         witness.set(cell(0, 2), from_const(12));
         witness.set(cell(3, 5), from_const(56));
-        let proof = circuit
-            .prove::<Sha2Hash<BS>>(witness, &circuit.default_proof_options())
-            .unwrap();
+        let proof =
+            block_on(circuit.prove::<Sha2Hash<BS>>(witness, &circuit.default_proof_options()))
+                .unwrap();
         let public_inputs = circuit.verify(&proof).unwrap();
         assert_eq!(circuit.num_rows(), 4);
         assert_eq!(circuit.num_columns(), 6);
@@ -4498,12 +4544,11 @@ mod tests {
     #[test]
     fn test_permuted_columns_serialization() {
         let circuit = build_partially_permuted_circuit::<BS, BS>(vitalik_circuit_options());
-        let proof = circuit
-            .prove::<Sha2Hash<BS>>(
-                make_partially_permuted_witness(&circuit),
-                &circuit.default_proof_options(),
-            )
-            .unwrap();
+        let proof = block_on(circuit.prove::<Sha2Hash<BS>>(
+            make_partially_permuted_witness(&circuit),
+            &circuit.default_proof_options(),
+        ))
+        .unwrap();
         let compressed_proto = circuit.as_compressed::<Sha2Hash<BS>>().to_proto();
         let circuit = Circuit::<BS, BS>::from_proto(&circuit.to_proto()).unwrap();
         let compressed_circuit =
@@ -4539,12 +4584,11 @@ mod tests {
     /// [`build_partially_permuted_circuit`], and that its proofs verify against both.
     fn test_lenient_permuted_columns_impl(permuted_columns: Vec<u64>) {
         let circuit = build_partially_permuted_circuit::<BS, BS>(vitalik_circuit_options());
-        let proof = circuit
-            .prove::<Sha2Hash<BS>>(
-                make_partially_permuted_witness(&circuit),
-                &circuit.default_proof_options(),
-            )
-            .unwrap();
+        let proof = block_on(circuit.prove::<Sha2Hash<BS>>(
+            make_partially_permuted_witness(&circuit),
+            &circuit.default_proof_options(),
+        ))
+        .unwrap();
         let mut proto = circuit.to_proto();
         proto.permuted_columns = permuted_columns.clone();
         let mut compressed_proto = circuit.to_compressed::<Sha2Hash<BS>>().to_proto();
@@ -4609,19 +4653,19 @@ mod tests {
     /// with root 0x55 and one query. Every hash appears once.
     fn small_proof() -> Proof<BS, BS, Keccak256Hash<BS>> {
         let hash_backend = prost_types::Any::from_msg(
-            &pcs::starkom::proto::pcs::v12::KeccakHashBackend::default(),
+            &pcs::starkom::proto::pcs::v13::KeccakHashBackend::default(),
         )
         .unwrap();
-        let batch = |root: u8| pcs::starkom::proto::pcs::v12::commitment::Batch {
+        let batch = |root: u8| pcs::starkom::proto::pcs::v13::commitment::Batch {
             base_field: false,
             num_polys: 1,
             root: vec![root; 32],
         };
-        let leaf_proof = |value: u64, sibling: u8| pcs::starkom::proto::pcs::v12::MerkleProof {
+        let leaf_proof = |value: u64, sibling: u8| pcs::starkom::proto::pcs::v13::MerkleProof {
             leaf_values: vec![proto_scalar(value)],
             merkle_path: vec![vec![sibling; 32]],
         };
-        let point = |z: u64, values: [u64; 4]| pcs::starkom::proto::pcs::v12::proof::Point {
+        let point = |z: u64, values: [u64; 4]| pcs::starkom::proto::pcs::v13::proof::Point {
             z: proto_scalar(z),
             v: values.map(proto_scalar).to_vec(),
         };
@@ -4632,11 +4676,11 @@ mod tests {
         };
         Proof::from_proto(&proto::Proof {
             public_inputs: vec![public_input(2, 1, 35), public_input(2, 0, 3)],
-            commitment: Some(pcs::starkom::proto::pcs::v12::Commitment {
+            commitment: Some(pcs::starkom::proto::pcs::v13::Commitment {
                 hash_backend: Some(hash_backend.clone()),
                 batches: vec![batch(0x11), batch(0x22), batch(0x33), batch(0x44)],
             }),
-            inner_proof: Some(pcs::starkom::proto::pcs::v12::Proof {
+            inner_proof: Some(pcs::starkom::proto::pcs::v13::Proof {
                 hash_backend: Some(hash_backend),
                 degree_bound: 4,
                 security_bits: 128,
@@ -4648,7 +4692,7 @@ mod tests {
                 points: vec![point(456, [67, 68, 69, 70]), point(123, [45, 46, 47, 48])],
                 fri_roots: vec![vec![0x55; 32]],
                 folded_quotient: vec![proto_scalar(7)],
-                openings: vec![pcs::starkom::proto::pcs::v12::proof::Opening {
+                openings: vec![pcs::starkom::proto::pcs::v13::proof::Opening {
                     proofs: vec![
                         leaf_proof(10, 0xa1),
                         leaf_proof(11, 0xa2),
@@ -4656,9 +4700,9 @@ mod tests {
                         leaf_proof(13, 0xa4),
                     ],
                 }],
-                queries: vec![pcs::starkom::proto::pcs::v12::Query {
+                queries: vec![pcs::starkom::proto::pcs::v13::Query {
                     index: 5,
-                    folds: vec![pcs::starkom::proto::pcs::v12::query::LeafProof {
+                    folds: vec![pcs::starkom::proto::pcs::v13::query::LeafProof {
                         coset_values: vec![proto_scalar(20), proto_scalar(21)],
                         merkle_path: vec![vec![0xdd; 32]],
                     }],
@@ -4672,11 +4716,11 @@ mod tests {
     fn test_proof_full_name() {
         assert_eq!(
             <proto::Proof as Name>::full_name(),
-            "starkom.proto.plonk.v13.Proof"
+            "starkom.proto.plonk.v14.Proof"
         );
         assert_eq!(
             <proto::Proof as Name>::type_url(),
-            "type.starkom.io/starkom.proto.plonk.v13.Proof"
+            "type.starkom.io/starkom.proto.plonk.v14.Proof"
         );
     }
 
@@ -4684,7 +4728,7 @@ mod tests {
     fn test_proof_layout_identifier() {
         assert_eq!(
             starkom_scpf::layout_identifier::<proto::Proof>(),
-            parse_hash("0x5fe316719bc4b0564563b04db015327c2115b00f8d1e84030c52234589ef579e")
+            parse_hash("0x05d4f033bd5d19a5862d4debae2a46b7c9549968833cc5710e65b2270773fef0")
         );
     }
 
@@ -4709,7 +4753,7 @@ mod tests {
         assert_eq!(scpf::decode_proof::<BS>(&data, &source).unwrap(), source);
         assert_eq!(
             scpf_body_hash(&data),
-            parse_hash("0xb4ea28031884078b9c830fa994dfd6bfb5809d3d4a012822e3957da6a3d2bc55")
+            parse_hash("0xc02e22866bc03e85aca6159e9f0a4a9cd35a31a5155895701052ae150964b1dd")
         );
     }
 }

@@ -175,6 +175,32 @@ pub(crate) fn store_hash(hash: H256) -> Vec<u8> {
     hash.as_bytes().to_vec()
 }
 
+/// Blocks the current thread until `future` completes, returning its output.
+#[cfg(test)]
+pub(crate) fn block_on<T>(future: impl Future<Output = T>) -> T {
+    use std::pin::pin;
+    use std::sync::Arc;
+    use std::task::{Context, Poll};
+
+    struct ThreadWaker(std::thread::Thread);
+
+    impl std::task::Wake for ThreadWaker {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    let mut future = pin!(future);
+    let waker = Arc::new(ThreadWaker(std::thread::current())).into();
+    let mut context = Context::from_waker(&waker);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+        std::thread::park();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::padded_circuit_size as pcs;
@@ -250,208 +276,208 @@ mod tests {
     #[test]
     fn test_padded_circuit_size_bluesky() {
         let lambda = SECURITY_BITS;
-        assert_eq!(pcs::<BS, BS>(1, lambda, 1, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(2, lambda, 1, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(3, lambda, 1, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(124, lambda, 1, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(125, lambda, 1, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(126, lambda, 1, 0, true, [0, 1]), 512);
-        assert_eq!(pcs::<BS, BS>(127, lambda, 1, 0, true, [0, 1]), 512);
-        assert_eq!(pcs::<BS, BS>(380, lambda, 1, 0, true, [0, 1]), 512);
-        assert_eq!(pcs::<BS, BS>(381, lambda, 1, 0, true, [0, 1]), 512);
-        assert_eq!(pcs::<BS, BS>(382, lambda, 1, 0, true, [0, 1]), 1024);
-        assert_eq!(pcs::<BS, BS>(383, lambda, 1, 0, true, [0, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(1, lambda, 1, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(2, lambda, 1, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(3, lambda, 1, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(251, lambda, 1, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(252, lambda, 1, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(253, lambda, 1, 0, true, [0, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(254, lambda, 1, 0, true, [0, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(763, lambda, 1, 0, true, [0, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(764, lambda, 1, 0, true, [0, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(765, lambda, 1, 0, true, [0, 1]), 2048);
+        assert_eq!(pcs::<BS, BS>(766, lambda, 1, 0, true, [0, 1]), 2048);
 
-        assert_eq!(pcs::<BS, BS>(1, lambda, 2, 0, true, [0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(2, lambda, 2, 0, true, [0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(3, lambda, 2, 0, true, [0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(60, lambda, 2, 0, true, [0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(61, lambda, 2, 0, true, [0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(62, lambda, 2, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(63, lambda, 2, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(188, lambda, 2, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(189, lambda, 2, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(190, lambda, 2, 0, true, [0, 1]), 512);
-        assert_eq!(pcs::<BS, BS>(191, lambda, 2, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(1, lambda, 2, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(2, lambda, 2, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(3, lambda, 2, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(123, lambda, 2, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(124, lambda, 2, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(125, lambda, 2, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(126, lambda, 2, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(379, lambda, 2, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(380, lambda, 2, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(381, lambda, 2, 0, true, [0, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(382, lambda, 2, 0, true, [0, 1]), 1024);
 
-        assert_eq!(pcs::<BS, BS>(1, lambda, 3, 0, true, [0, 1]), 64);
-        assert_eq!(pcs::<BS, BS>(2, lambda, 3, 0, true, [0, 1]), 64);
-        assert_eq!(pcs::<BS, BS>(3, lambda, 3, 0, true, [0, 1]), 64);
-        assert_eq!(pcs::<BS, BS>(17, lambda, 3, 0, true, [0, 1]), 64);
-        assert_eq!(pcs::<BS, BS>(18, lambda, 3, 0, true, [0, 1]), 64);
-        assert_eq!(pcs::<BS, BS>(19, lambda, 3, 0, true, [0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(20, lambda, 3, 0, true, [0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(81, lambda, 3, 0, true, [0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(82, lambda, 3, 0, true, [0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(83, lambda, 3, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(84, lambda, 3, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(1, lambda, 3, 0, true, [0, 1]), 128);
+        assert_eq!(pcs::<BS, BS>(2, lambda, 3, 0, true, [0, 1]), 128);
+        assert_eq!(pcs::<BS, BS>(3, lambda, 3, 0, true, [0, 1]), 128);
+        assert_eq!(pcs::<BS, BS>(38, lambda, 3, 0, true, [0, 1]), 128);
+        assert_eq!(pcs::<BS, BS>(39, lambda, 3, 0, true, [0, 1]), 128);
+        assert_eq!(pcs::<BS, BS>(40, lambda, 3, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(41, lambda, 3, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(166, lambda, 3, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(167, lambda, 3, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(168, lambda, 3, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(169, lambda, 3, 0, true, [0, 1]), 512);
     }
 
     #[test]
     fn test_padded_circuit_size_bluesky_three_rotations() {
         let lambda = SECURITY_BITS;
-        assert_eq!(pcs::<BS, BS>(1, lambda, 1, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(2, lambda, 1, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(3, lambda, 1, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(123, lambda, 1, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(124, lambda, 1, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(125, lambda, 1, 0, true, [-1, 0, 1]), 512);
-        assert_eq!(pcs::<BS, BS>(126, lambda, 1, 0, true, [-1, 0, 1]), 512);
-        assert_eq!(pcs::<BS, BS>(379, lambda, 1, 0, true, [-1, 0, 1]), 512);
-        assert_eq!(pcs::<BS, BS>(380, lambda, 1, 0, true, [-1, 0, 1]), 512);
-        assert_eq!(pcs::<BS, BS>(381, lambda, 1, 0, true, [-1, 0, 1]), 1024);
-        assert_eq!(pcs::<BS, BS>(382, lambda, 1, 0, true, [-1, 0, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(1, lambda, 1, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(2, lambda, 1, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(3, lambda, 1, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(250, lambda, 1, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(251, lambda, 1, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(252, lambda, 1, 0, true, [-1, 0, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(253, lambda, 1, 0, true, [-1, 0, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(762, lambda, 1, 0, true, [-1, 0, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(763, lambda, 1, 0, true, [-1, 0, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(764, lambda, 1, 0, true, [-1, 0, 1]), 2048);
+        assert_eq!(pcs::<BS, BS>(765, lambda, 1, 0, true, [-1, 0, 1]), 2048);
 
-        assert_eq!(pcs::<BS, BS>(1, lambda, 2, 0, true, [-1, 0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(2, lambda, 2, 0, true, [-1, 0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(3, lambda, 2, 0, true, [-1, 0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(59, lambda, 2, 0, true, [-1, 0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(60, lambda, 2, 0, true, [-1, 0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(61, lambda, 2, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(62, lambda, 2, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(187, lambda, 2, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(188, lambda, 2, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(189, lambda, 2, 0, true, [-1, 0, 1]), 512);
-        assert_eq!(pcs::<BS, BS>(190, lambda, 2, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(1, lambda, 2, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(2, lambda, 2, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(3, lambda, 2, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(122, lambda, 2, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(123, lambda, 2, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(124, lambda, 2, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(125, lambda, 2, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(378, lambda, 2, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(379, lambda, 2, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(380, lambda, 2, 0, true, [-1, 0, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(381, lambda, 2, 0, true, [-1, 0, 1]), 1024);
 
-        assert_eq!(pcs::<BS, BS>(1, lambda, 3, 0, true, [-1, 0, 1]), 64);
-        assert_eq!(pcs::<BS, BS>(2, lambda, 3, 0, true, [-1, 0, 1]), 64);
-        assert_eq!(pcs::<BS, BS>(3, lambda, 3, 0, true, [-1, 0, 1]), 64);
-        assert_eq!(pcs::<BS, BS>(16, lambda, 3, 0, true, [-1, 0, 1]), 64);
-        assert_eq!(pcs::<BS, BS>(17, lambda, 3, 0, true, [-1, 0, 1]), 64);
-        assert_eq!(pcs::<BS, BS>(18, lambda, 3, 0, true, [-1, 0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(19, lambda, 3, 0, true, [-1, 0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(80, lambda, 3, 0, true, [-1, 0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(81, lambda, 3, 0, true, [-1, 0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(82, lambda, 3, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(83, lambda, 3, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(1, lambda, 3, 0, true, [-1, 0, 1]), 128);
+        assert_eq!(pcs::<BS, BS>(2, lambda, 3, 0, true, [-1, 0, 1]), 128);
+        assert_eq!(pcs::<BS, BS>(3, lambda, 3, 0, true, [-1, 0, 1]), 128);
+        assert_eq!(pcs::<BS, BS>(37, lambda, 3, 0, true, [-1, 0, 1]), 128);
+        assert_eq!(pcs::<BS, BS>(38, lambda, 3, 0, true, [-1, 0, 1]), 128);
+        assert_eq!(pcs::<BS, BS>(39, lambda, 3, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(40, lambda, 3, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(165, lambda, 3, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(166, lambda, 3, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(167, lambda, 3, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(168, lambda, 3, 0, true, [-1, 0, 1]), 512);
     }
 
     #[test]
     fn test_padded_circuit_size_goldilocks() {
         let lambda = SECURITY_BITS;
-        assert_eq!(pcs::<GL, GL4>(1, lambda, 1, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(2, lambda, 1, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(3, lambda, 1, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(115, lambda, 1, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(116, lambda, 1, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(117, lambda, 1, 0, true, [0, 1]), 512);
-        assert_eq!(pcs::<GL, GL4>(118, lambda, 1, 0, true, [0, 1]), 512);
-        assert_eq!(pcs::<GL, GL4>(371, lambda, 1, 0, true, [0, 1]), 512);
-        assert_eq!(pcs::<GL, GL4>(372, lambda, 1, 0, true, [0, 1]), 512);
-        assert_eq!(pcs::<GL, GL4>(373, lambda, 1, 0, true, [0, 1]), 1024);
-        assert_eq!(pcs::<GL, GL4>(374, lambda, 1, 0, true, [0, 1]), 1024);
+        assert_eq!(pcs::<GL, GL4>(1, lambda, 1, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(2, lambda, 1, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(3, lambda, 1, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(242, lambda, 1, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(243, lambda, 1, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(244, lambda, 1, 0, true, [0, 1]), 1024);
+        assert_eq!(pcs::<GL, GL4>(245, lambda, 1, 0, true, [0, 1]), 1024);
+        assert_eq!(pcs::<GL, GL4>(754, lambda, 1, 0, true, [0, 1]), 1024);
+        assert_eq!(pcs::<GL, GL4>(755, lambda, 1, 0, true, [0, 1]), 1024);
+        assert_eq!(pcs::<GL, GL4>(756, lambda, 1, 0, true, [0, 1]), 2048);
+        assert_eq!(pcs::<GL, GL4>(757, lambda, 1, 0, true, [0, 1]), 2048);
 
-        assert_eq!(pcs::<GL, GL4>(1, lambda, 2, 0, true, [0, 1]), 128);
-        assert_eq!(pcs::<GL, GL4>(2, lambda, 2, 0, true, [0, 1]), 128);
-        assert_eq!(pcs::<GL, GL4>(3, lambda, 2, 0, true, [0, 1]), 128);
-        assert_eq!(pcs::<GL, GL4>(51, lambda, 2, 0, true, [0, 1]), 128);
-        assert_eq!(pcs::<GL, GL4>(52, lambda, 2, 0, true, [0, 1]), 128);
-        assert_eq!(pcs::<GL, GL4>(53, lambda, 2, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(54, lambda, 2, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(179, lambda, 2, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(180, lambda, 2, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(181, lambda, 2, 0, true, [0, 1]), 512);
-        assert_eq!(pcs::<GL, GL4>(182, lambda, 2, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(1, lambda, 2, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(2, lambda, 2, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(3, lambda, 2, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(114, lambda, 2, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(115, lambda, 2, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(116, lambda, 2, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(117, lambda, 2, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(370, lambda, 2, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(371, lambda, 2, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(372, lambda, 2, 0, true, [0, 1]), 1024);
+        assert_eq!(pcs::<GL, GL4>(373, lambda, 2, 0, true, [0, 1]), 1024);
 
-        assert_eq!(pcs::<GL, GL4>(1, lambda, 3, 0, true, [0, 1]), 64);
-        assert_eq!(pcs::<GL, GL4>(2, lambda, 3, 0, true, [0, 1]), 64);
-        assert_eq!(pcs::<GL, GL4>(3, lambda, 3, 0, true, [0, 1]), 64);
-        assert_eq!(pcs::<GL, GL4>(8, lambda, 3, 0, true, [0, 1]), 64);
-        assert_eq!(pcs::<GL, GL4>(9, lambda, 3, 0, true, [0, 1]), 64);
-        assert_eq!(pcs::<GL, GL4>(10, lambda, 3, 0, true, [0, 1]), 128);
-        assert_eq!(pcs::<GL, GL4>(11, lambda, 3, 0, true, [0, 1]), 128);
-        assert_eq!(pcs::<GL, GL4>(72, lambda, 3, 0, true, [0, 1]), 128);
-        assert_eq!(pcs::<GL, GL4>(73, lambda, 3, 0, true, [0, 1]), 128);
-        assert_eq!(pcs::<GL, GL4>(74, lambda, 3, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(75, lambda, 3, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(1, lambda, 3, 0, true, [0, 1]), 128);
+        assert_eq!(pcs::<GL, GL4>(2, lambda, 3, 0, true, [0, 1]), 128);
+        assert_eq!(pcs::<GL, GL4>(3, lambda, 3, 0, true, [0, 1]), 128);
+        assert_eq!(pcs::<GL, GL4>(29, lambda, 3, 0, true, [0, 1]), 128);
+        assert_eq!(pcs::<GL, GL4>(30, lambda, 3, 0, true, [0, 1]), 128);
+        assert_eq!(pcs::<GL, GL4>(31, lambda, 3, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(32, lambda, 3, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(157, lambda, 3, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(158, lambda, 3, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(159, lambda, 3, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(160, lambda, 3, 0, true, [0, 1]), 512);
     }
 
     #[test]
     fn test_padded_circuit_size_goldilocks_three_rotations() {
         let lambda = SECURITY_BITS;
-        assert_eq!(pcs::<GL, GL4>(1, lambda, 1, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(2, lambda, 1, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(3, lambda, 1, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(111, lambda, 1, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(112, lambda, 1, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(113, lambda, 1, 0, true, [-1, 0, 1]), 512);
-        assert_eq!(pcs::<GL, GL4>(114, lambda, 1, 0, true, [-1, 0, 1]), 512);
-        assert_eq!(pcs::<GL, GL4>(367, lambda, 1, 0, true, [-1, 0, 1]), 512);
-        assert_eq!(pcs::<GL, GL4>(368, lambda, 1, 0, true, [-1, 0, 1]), 512);
-        assert_eq!(pcs::<GL, GL4>(369, lambda, 1, 0, true, [-1, 0, 1]), 1024);
-        assert_eq!(pcs::<GL, GL4>(370, lambda, 1, 0, true, [-1, 0, 1]), 1024);
+        assert_eq!(pcs::<GL, GL4>(1, lambda, 1, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(2, lambda, 1, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(3, lambda, 1, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(238, lambda, 1, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(239, lambda, 1, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(240, lambda, 1, 0, true, [-1, 0, 1]), 1024);
+        assert_eq!(pcs::<GL, GL4>(241, lambda, 1, 0, true, [-1, 0, 1]), 1024);
+        assert_eq!(pcs::<GL, GL4>(750, lambda, 1, 0, true, [-1, 0, 1]), 1024);
+        assert_eq!(pcs::<GL, GL4>(751, lambda, 1, 0, true, [-1, 0, 1]), 1024);
+        assert_eq!(pcs::<GL, GL4>(752, lambda, 1, 0, true, [-1, 0, 1]), 2048);
+        assert_eq!(pcs::<GL, GL4>(753, lambda, 1, 0, true, [-1, 0, 1]), 2048);
 
-        assert_eq!(pcs::<GL, GL4>(1, lambda, 2, 0, true, [-1, 0, 1]), 128);
-        assert_eq!(pcs::<GL, GL4>(2, lambda, 2, 0, true, [-1, 0, 1]), 128);
-        assert_eq!(pcs::<GL, GL4>(3, lambda, 2, 0, true, [-1, 0, 1]), 128);
-        assert_eq!(pcs::<GL, GL4>(47, lambda, 2, 0, true, [-1, 0, 1]), 128);
-        assert_eq!(pcs::<GL, GL4>(48, lambda, 2, 0, true, [-1, 0, 1]), 128);
-        assert_eq!(pcs::<GL, GL4>(49, lambda, 2, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(50, lambda, 2, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(175, lambda, 2, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(176, lambda, 2, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(177, lambda, 2, 0, true, [-1, 0, 1]), 512);
-        assert_eq!(pcs::<GL, GL4>(178, lambda, 2, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(1, lambda, 2, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(2, lambda, 2, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(3, lambda, 2, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(110, lambda, 2, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(111, lambda, 2, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(112, lambda, 2, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(113, lambda, 2, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(366, lambda, 2, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(367, lambda, 2, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(368, lambda, 2, 0, true, [-1, 0, 1]), 1024);
+        assert_eq!(pcs::<GL, GL4>(369, lambda, 2, 0, true, [-1, 0, 1]), 1024);
 
-        assert_eq!(pcs::<GL, GL4>(1, lambda, 3, 0, true, [-1, 0, 1]), 64);
-        assert_eq!(pcs::<GL, GL4>(2, lambda, 3, 0, true, [-1, 0, 1]), 64);
-        assert_eq!(pcs::<GL, GL4>(3, lambda, 3, 0, true, [-1, 0, 1]), 64);
-        assert_eq!(pcs::<GL, GL4>(4, lambda, 3, 0, true, [-1, 0, 1]), 64);
-        assert_eq!(pcs::<GL, GL4>(5, lambda, 3, 0, true, [-1, 0, 1]), 64);
-        assert_eq!(pcs::<GL, GL4>(6, lambda, 3, 0, true, [-1, 0, 1]), 128);
-        assert_eq!(pcs::<GL, GL4>(7, lambda, 3, 0, true, [-1, 0, 1]), 128);
-        assert_eq!(pcs::<GL, GL4>(68, lambda, 3, 0, true, [-1, 0, 1]), 128);
-        assert_eq!(pcs::<GL, GL4>(69, lambda, 3, 0, true, [-1, 0, 1]), 128);
-        assert_eq!(pcs::<GL, GL4>(70, lambda, 3, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<GL, GL4>(71, lambda, 3, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(1, lambda, 3, 0, true, [-1, 0, 1]), 128);
+        assert_eq!(pcs::<GL, GL4>(2, lambda, 3, 0, true, [-1, 0, 1]), 128);
+        assert_eq!(pcs::<GL, GL4>(3, lambda, 3, 0, true, [-1, 0, 1]), 128);
+        assert_eq!(pcs::<GL, GL4>(25, lambda, 3, 0, true, [-1, 0, 1]), 128);
+        assert_eq!(pcs::<GL, GL4>(26, lambda, 3, 0, true, [-1, 0, 1]), 128);
+        assert_eq!(pcs::<GL, GL4>(27, lambda, 3, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(28, lambda, 3, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(153, lambda, 3, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(154, lambda, 3, 0, true, [-1, 0, 1]), 256);
+        assert_eq!(pcs::<GL, GL4>(155, lambda, 3, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<GL, GL4>(156, lambda, 3, 0, true, [-1, 0, 1]), 512);
     }
 
     /// With KoalaBear^8 every opened rotation leaks 8 elements of KoalaBear.
     #[test]
     fn test_padded_circuit_size_koalabear() {
         let lambda = SECURITY_BITS;
-        assert_eq!(pcs::<KB, KB8>(1, lambda, 1, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<KB, KB8>(104, lambda, 1, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<KB, KB8>(105, lambda, 1, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<KB, KB8>(1, lambda, 1, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<KB, KB8>(231, lambda, 1, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<KB, KB8>(232, lambda, 1, 0, true, [0, 1]), 1024);
 
-        assert_eq!(pcs::<KB, KB8>(1, lambda, 1, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<KB, KB8>(96, lambda, 1, 0, true, [-1, 0, 1]), 256);
-        assert_eq!(pcs::<KB, KB8>(97, lambda, 1, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<KB, KB8>(1, lambda, 1, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<KB, KB8>(223, lambda, 1, 0, true, [-1, 0, 1]), 512);
+        assert_eq!(pcs::<KB, KB8>(224, lambda, 1, 0, true, [-1, 0, 1]), 1024);
     }
 
     #[test]
     fn test_padded_circuit_size_with_grinding() {
         let lambda = SECURITY_BITS;
-        assert_eq!(pcs::<BS, BS>(144, lambda, 1, 20, true, [0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(145, lambda, 1, 20, true, [0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(146, lambda, 1, 20, true, [0, 1]), 512);
-        assert_eq!(pcs::<BS, BS>(147, lambda, 1, 20, true, [0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(291, lambda, 1, 20, true, [0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(292, lambda, 1, 20, true, [0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(293, lambda, 1, 20, true, [0, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(294, lambda, 1, 20, true, [0, 1]), 1024);
 
-        assert_eq!(pcs::<BS, BS>(70, lambda, 2, 20, true, [0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(71, lambda, 2, 20, true, [0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(72, lambda, 2, 20, true, [0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(73, lambda, 2, 20, true, [0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(143, lambda, 2, 20, true, [0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(144, lambda, 2, 20, true, [0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(145, lambda, 2, 20, true, [0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(146, lambda, 2, 20, true, [0, 1]), 512);
 
-        assert_eq!(pcs::<BS, BS>(24, lambda, 3, 20, true, [0, 1]), 64);
-        assert_eq!(pcs::<BS, BS>(25, lambda, 3, 20, true, [0, 1]), 64);
-        assert_eq!(pcs::<BS, BS>(26, lambda, 3, 20, true, [0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(27, lambda, 3, 20, true, [0, 1]), 128);
+        assert_eq!(pcs::<BS, BS>(51, lambda, 3, 20, true, [0, 1]), 128);
+        assert_eq!(pcs::<BS, BS>(52, lambda, 3, 20, true, [0, 1]), 128);
+        assert_eq!(pcs::<BS, BS>(53, lambda, 3, 20, true, [0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(54, lambda, 3, 20, true, [0, 1]), 256);
     }
 
     #[test]
     fn test_padded_circuit_size_with_security_bits() {
-        assert_eq!(pcs::<BS, BS>(29, 96, 1, 0, true, [0, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(30, 96, 1, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(60, 96, 1, 0, true, [0, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(61, 96, 1, 0, true, [0, 1]), 512);
 
-        assert_eq!(pcs::<BS, BS>(125, 128, 1, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(126, 128, 1, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(252, 128, 1, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(253, 128, 1, 0, true, [0, 1]), 1024);
 
-        assert_eq!(pcs::<BS, BS>(61, 192, 1, 0, true, [0, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(62, 192, 1, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(124, 192, 1, 0, true, [0, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(125, 192, 1, 0, true, [0, 1]), 1024);
 
-        assert_eq!(pcs::<BS, BS>(253, 256, 1, 0, true, [0, 1]), 512);
-        assert_eq!(pcs::<BS, BS>(254, 256, 1, 0, true, [0, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(508, 256, 1, 0, true, [0, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(509, 256, 1, 0, true, [0, 1]), 2048);
     }
 
     #[test]
@@ -465,41 +491,41 @@ mod tests {
     #[test]
     fn test_padded_circuit_size_duplicate_rotations() {
         let lambda = SECURITY_BITS;
-        assert_eq!(pcs::<BS, BS>(1, lambda, 1, 0, true, [0, 1, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(2, lambda, 1, 0, true, [0, 1, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(3, lambda, 1, 0, true, [0, 1, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(124, lambda, 1, 0, true, [0, 1, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(125, lambda, 1, 0, true, [0, 1, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(126, lambda, 1, 0, true, [0, 1, 1]), 512);
-        assert_eq!(pcs::<BS, BS>(127, lambda, 1, 0, true, [0, 1, 1]), 512);
-        assert_eq!(pcs::<BS, BS>(380, lambda, 1, 0, true, [0, 1, 1]), 512);
-        assert_eq!(pcs::<BS, BS>(381, lambda, 1, 0, true, [0, 1, 1]), 512);
-        assert_eq!(pcs::<BS, BS>(382, lambda, 1, 0, true, [0, 1, 1]), 1024);
-        assert_eq!(pcs::<BS, BS>(383, lambda, 1, 0, true, [0, 1, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(1, lambda, 1, 0, true, [0, 1, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(2, lambda, 1, 0, true, [0, 1, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(3, lambda, 1, 0, true, [0, 1, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(251, lambda, 1, 0, true, [0, 1, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(252, lambda, 1, 0, true, [0, 1, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(253, lambda, 1, 0, true, [0, 1, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(254, lambda, 1, 0, true, [0, 1, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(763, lambda, 1, 0, true, [0, 1, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(764, lambda, 1, 0, true, [0, 1, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(765, lambda, 1, 0, true, [0, 1, 1]), 2048);
+        assert_eq!(pcs::<BS, BS>(766, lambda, 1, 0, true, [0, 1, 1]), 2048);
 
-        assert_eq!(pcs::<BS, BS>(1, lambda, 2, 0, true, [0, 1, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(2, lambda, 2, 0, true, [0, 1, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(3, lambda, 2, 0, true, [0, 1, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(60, lambda, 2, 0, true, [0, 1, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(61, lambda, 2, 0, true, [0, 1, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(62, lambda, 2, 0, true, [0, 1, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(63, lambda, 2, 0, true, [0, 1, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(188, lambda, 2, 0, true, [0, 1, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(189, lambda, 2, 0, true, [0, 1, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(190, lambda, 2, 0, true, [0, 1, 1]), 512);
-        assert_eq!(pcs::<BS, BS>(191, lambda, 2, 0, true, [0, 1, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(1, lambda, 2, 0, true, [0, 1, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(2, lambda, 2, 0, true, [0, 1, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(3, lambda, 2, 0, true, [0, 1, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(123, lambda, 2, 0, true, [0, 1, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(124, lambda, 2, 0, true, [0, 1, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(125, lambda, 2, 0, true, [0, 1, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(126, lambda, 2, 0, true, [0, 1, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(379, lambda, 2, 0, true, [0, 1, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(380, lambda, 2, 0, true, [0, 1, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(381, lambda, 2, 0, true, [0, 1, 1]), 1024);
+        assert_eq!(pcs::<BS, BS>(382, lambda, 2, 0, true, [0, 1, 1]), 1024);
 
-        assert_eq!(pcs::<BS, BS>(1, lambda, 3, 0, true, [0, 1, 1]), 64);
-        assert_eq!(pcs::<BS, BS>(2, lambda, 3, 0, true, [0, 1, 1]), 64);
-        assert_eq!(pcs::<BS, BS>(3, lambda, 3, 0, true, [0, 1, 1]), 64);
-        assert_eq!(pcs::<BS, BS>(17, lambda, 3, 0, true, [0, 1, 1]), 64);
-        assert_eq!(pcs::<BS, BS>(18, lambda, 3, 0, true, [0, 1, 1]), 64);
-        assert_eq!(pcs::<BS, BS>(19, lambda, 3, 0, true, [0, 1, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(20, lambda, 3, 0, true, [0, 1, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(81, lambda, 3, 0, true, [0, 1, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(82, lambda, 3, 0, true, [0, 1, 1]), 128);
-        assert_eq!(pcs::<BS, BS>(83, lambda, 3, 0, true, [0, 1, 1]), 256);
-        assert_eq!(pcs::<BS, BS>(84, lambda, 3, 0, true, [0, 1, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(1, lambda, 3, 0, true, [0, 1, 1]), 128);
+        assert_eq!(pcs::<BS, BS>(2, lambda, 3, 0, true, [0, 1, 1]), 128);
+        assert_eq!(pcs::<BS, BS>(3, lambda, 3, 0, true, [0, 1, 1]), 128);
+        assert_eq!(pcs::<BS, BS>(38, lambda, 3, 0, true, [0, 1, 1]), 128);
+        assert_eq!(pcs::<BS, BS>(39, lambda, 3, 0, true, [0, 1, 1]), 128);
+        assert_eq!(pcs::<BS, BS>(40, lambda, 3, 0, true, [0, 1, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(41, lambda, 3, 0, true, [0, 1, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(166, lambda, 3, 0, true, [0, 1, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(167, lambda, 3, 0, true, [0, 1, 1]), 256);
+        assert_eq!(pcs::<BS, BS>(168, lambda, 3, 0, true, [0, 1, 1]), 512);
+        assert_eq!(pcs::<BS, BS>(169, lambda, 3, 0, true, [0, 1, 1]), 512);
     }
 
     #[test]
