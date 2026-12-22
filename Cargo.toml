@@ -15,19 +15,19 @@ all-features = true
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 primitive-types = "0.14.0"
 prost = "0.14.6"
 prost-types = "0.14.6"
 regex = "1.13.2"
 sha3 = "0.12.0"
-starkom-bluesky = "4.0.1"
-starkom-ff = "5.0.2"
-starkom-goldilocks = "4.0.0"
-starkom-koalabear = "2.0.0"
-starkom-pcs = { path = "../pcs" }
-starkom-poly = "4.6.4"
-starkom-schraderbrau = "2.0.0"
+starkom-bluesky = "4.0.2"
+starkom-ff = "5.0.4"
+starkom-goldilocks = "4.0.1"
+starkom-koalabear = "2.0.1"
+starkom-pcs = "13.0.0"
+starkom-poly = "4.6.6"
+starkom-schraderbrau = "2.0.1"
 starkom-scpf = "1.1.1"
 
 [build-dependencies]
