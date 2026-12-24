@@ -1,6 +1,6 @@
 [package]
 name = "starkom-plonk"
-version = "14.0.0"
+version = "14.0.1"
 description = "The PLONK arithmetization scheme used in Starkom."
 license = "Apache-2.0"
 repository = "https://github.com/libernet-xyz/plonk.git"
@@ -25,10 +25,10 @@ starkom-bluesky = "4.0.2"
 starkom-ff = "5.0.4"
 starkom-goldilocks = "4.0.1"
 starkom-koalabear = "2.0.1"
-starkom-pcs = "13.0.0"
+starkom-pcs = "13.1.0"
 starkom-poly = "4.6.6"
 starkom-schraderbrau = "2.0.1"
-starkom-scpf = "1.1.1"
+starkom-scpf = "1.1.2"
 
 [build-dependencies]
 prost-build = "0.14.6"
