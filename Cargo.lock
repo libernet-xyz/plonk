@@ -774,9 +774,9 @@ dependencies = [
 
 [[package]]
 name = "starkom-pcs"
-version = "13.1.0"
+version = "13.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51ab7524dc5763f64824cb72fa16bab136d977c204ae7edfefd5293b04441fad"
+checksum = "be085eeda5563fd6dc704694c86d3d5a33fb2c6f4634e8c541df67d5f75ebdb5"
 dependencies = [
  "anyhow",
  "primitive-types",
@@ -793,7 +793,7 @@ dependencies = [
 
 [[package]]
 name = "starkom-plonk"
-version = "14.0.1"
+version = "14.0.2"
 dependencies = [
  "anyhow",
  "primitive-types",
@@ -814,9 +814,9 @@ dependencies = [
 
 [[package]]
 name = "starkom-poly"
-version = "4.6.6"
+version = "4.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e8ec4de97b7d58f114b9a759299d9061409b791b31895d780865f623e1f7887"
+checksum = "ae0f9c4829cf96581e1f18b28f713b215543e34cda351054e9ce1fb0e8a4099c"
 dependencies = [
  "anyhow",
  "starkom-ff",
