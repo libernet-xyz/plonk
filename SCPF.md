@@ -1,7 +1,7 @@
 # SCPF Layout of PLONK Proofs
 
 This document specifies the layout of the SCPF data of PLONK proofs, i.e. of the
-`starkom.proto.plonk.v14.Proof` protobuf message, as encoded by [`Proof::to_scpf`][to-scpf]. The
+`starkom.proto.plonk.v15.Proof` protobuf message, as encoded by [`Proof::to_scpf`][to-scpf]. The
 binary format itself (the header, the pool, and the encoding of varints, inline words, and pool
 references) is specified in [`FORMAT.md`][format] in the `scpf` repository.
 
@@ -10,7 +10,7 @@ backend isn't encoded, so decoders must know it in advance; EVM verifiers use Ke
 
 ## Header
 
-The layout identifier is `keccak256("starkom.proto.plonk.v14.Proof")`, or `05d4f033bd5d19a5862d4debae2a46b7c9549968833cc5710e65b2270773fef0`.
+The layout identifier is `keccak256("starkom.proto.plonk.v15.Proof")`, or `886a891b7ffb3e4b64711668066e49542e2e24bffac6be1b4eecaad765d827f1`.
 
 ## Stream
 
@@ -81,7 +81,7 @@ Everything else is derived by the verifier, mostly from the circuit (see `Compre
 ## Relation with the protobuf
 
 `Proof::to_scpf` serializes the proof to its protobuf and transcodes the protobuf, so the stream
-follows the fields of `starkom.proto.plonk.v14.Proof` and of the `starkom.proto.pcs.v13.Commitment`
+follows the fields of `starkom.proto.plonk.v15.Proof` and of the `starkom.proto.pcs.v13.Commitment`
 and `starkom.proto.pcs.v13.Proof` messages that it contains, with two differences:
 
 - the fields that the verifier derives aren't encoded: the hash backends, the circuit root and the

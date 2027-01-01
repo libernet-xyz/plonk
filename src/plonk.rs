@@ -1,7 +1,7 @@
 use crate::chip::Chip;
 use crate::expr::{Constraint, Variable};
 use crate::scpf;
-use crate::starkom::proto::plonk::v14 as proto;
+use crate::starkom::proto::plonk::v15 as proto;
 use crate::utils::{self, encode_cell, encode_usize, padded_circuit_size};
 use crate::witness::{Cell, CellOffset, Partitioner, Witness, WitnessView};
 use anyhow::{Result, anyhow};
@@ -1022,7 +1022,7 @@ impl<G: PrimeField256, H: Hasher<G>> Proof<G, G, H> {
 
 impl Name for proto::Proof {
     const NAME: &'static str = "Proof";
-    const PACKAGE: &'static str = "starkom.proto.plonk.v14";
+    const PACKAGE: &'static str = "starkom.proto.plonk.v15";
 
     /// Returns the type URL of the message, prefixed with `type.starkom.io` like the ones of the
     /// messages of `starkom-pcs`.
@@ -4716,11 +4716,11 @@ mod tests {
     fn test_proof_full_name() {
         assert_eq!(
             <proto::Proof as Name>::full_name(),
-            "starkom.proto.plonk.v14.Proof"
+            "starkom.proto.plonk.v15.Proof"
         );
         assert_eq!(
             <proto::Proof as Name>::type_url(),
-            "type.starkom.io/starkom.proto.plonk.v14.Proof"
+            "type.starkom.io/starkom.proto.plonk.v15.Proof"
         );
     }
 
@@ -4728,7 +4728,7 @@ mod tests {
     fn test_proof_layout_identifier() {
         assert_eq!(
             starkom_scpf::layout_identifier::<proto::Proof>(),
-            parse_hash("0x05d4f033bd5d19a5862d4debae2a46b7c9549968833cc5710e65b2270773fef0")
+            parse_hash("0x886a891b7ffb3e4b64711668066e49542e2e24bffac6be1b4eecaad765d827f1")
         );
     }
 

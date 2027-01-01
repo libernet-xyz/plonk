@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-package starkom.proto.plonk.v14;
+package starkom.proto.plonk.v15;
 
 import "pcs/pcs.proto";
 
