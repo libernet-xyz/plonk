@@ -2,7 +2,7 @@ use crate::chip::Chip;
 use crate::expr::{Constraint, Variable};
 use crate::scpf;
 use crate::starkom::proto::plonk::v15 as proto;
-use crate::utils::{self, encode_cell, encode_usize, padded_circuit_size};
+use crate::utils::{self, encode_cell, encode_scalar, encode_usize, padded_circuit_size};
 use crate::witness::{Cell, CellOffset, Partitioner, Witness, WitnessView};
 use anyhow::{Result, anyhow};
 use primitive_types::H256;
@@ -202,6 +202,11 @@ fn lagrange0<F: Field256>(x: F, n: usize) -> F {
 /// NOTE: the claimed public values MUST be part of the transcript. The witness polynomials are
 /// domain-shifted by the DEEP layer in the PCS before getting committed to any Merkle tree, so none
 /// of the Merkle roots provided by the PCS are bound to the public inputs.
+///
+/// WARNING: `alpha` and `xi` must absorb this challenge, which binds them to the public inputs too.
+/// Otherwise the prover could learn them first and then solve the grand constraint, which is linear
+/// in every public value, for one of the public values. The challenges that precede this one don't
+/// need it because the constraints they're used in don't involve the public values.
 fn public_cell_challenge<F: Field, G: Field256, H: Hasher<G>>(
     transcript_hash: H256,
     public_inputs: &BTreeMap<Cell, F>,
@@ -211,7 +216,7 @@ fn public_cell_challenge<F: Field, G: Field256, H: Hasher<G>>(
     transcript.push(encode_usize(public_inputs.len()));
     for (cell, value) in public_inputs {
         transcript.push(encode_cell(*cell));
-        transcript.push(H256::from_slice(&value.to_u256().to_big_endian()));
+        transcript.push(encode_scalar(*value));
     }
     H::challenge(*DST_PSI, transcript.as_slice())
 }
@@ -1845,12 +1850,14 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
             .map(|&cell| (cell, witness.get_at(cell)))
             .collect();
 
-        let public_cell_constraint = {
-            let psi = public_cell_challenge::<F, G, H>(committer.transcript_hash(), &public_inputs);
-            self.build_public_cell_constraint(columns.as_slice(), &public_inputs, psi)
-        };
+        let psi = public_cell_challenge::<F, G, H>(committer.transcript_hash(), &public_inputs);
+        let public_cell_constraint =
+            self.build_public_cell_constraint(columns.as_slice(), &public_inputs, psi);
 
-        let alpha = H::challenge(*DST_ALPHA, &[committer.transcript_hash()]);
+        let alpha = H::challenge(
+            *DST_ALPHA,
+            &[committer.transcript_hash(), encode_scalar(psi)],
+        );
 
         let quotient = {
             let mut power = alpha;
@@ -1874,7 +1881,7 @@ impl<F: Field, G: Field256<BaseField = F>> Circuit<F, G> {
                 .collect(),
         );
 
-        let xi = H::challenge(*DST_XI, &[committer.transcript_hash()]);
+        let xi = H::challenge(*DST_XI, &[committer.transcript_hash(), encode_scalar(psi)]);
 
         let (commitment, prover) = committer.commit();
         let points = BTreeSet::from_iter(
@@ -2419,9 +2426,29 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
         let omega = Polynomial::<G>::domain_element2(1, degree_bound);
         let omega_inv = omega.invert_vartime().unwrap();
 
+        let public_inputs: BTreeMap<Cell, F> = self
+            .public_cells
+            .iter()
+            .map(|&cell| match proof.public_inputs().get(&cell) {
+                Some(&value) => Ok((cell, value)),
+                None => Err(anyhow!(
+                    "the proof doesn't have an opening for public cell ({}, {})",
+                    cell.row(),
+                    cell.column()
+                )),
+            })
+            .collect::<Result<_>>()?;
+
+        let psi = public_cell_challenge::<F, G, H>(
+            commitment.transcript_hash(COMMIT_INDEX_PERMUTATION_ARGUMENT + 1),
+            &public_inputs,
+        );
         let xi = H::challenge(
             *DST_XI,
-            &[commitment.transcript_hash(COMMIT_INDEX_QUOTIENT + 1)],
+            &[
+                commitment.transcript_hash(COMMIT_INDEX_QUOTIENT + 1),
+                encode_scalar(psi),
+            ],
         );
 
         let points = inner_proof.points();
@@ -2436,19 +2463,6 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
                 ));
             }
         }
-
-        let public_inputs: BTreeMap<Cell, F> = self
-            .public_cells
-            .iter()
-            .map(|&cell| match proof.public_inputs().get(&cell) {
-                Some(&value) => Ok((cell, value)),
-                None => Err(anyhow!(
-                    "the proof doesn't have an opening for public cell ({}, {})",
-                    cell.row(),
-                    cell.column()
-                )),
-            })
-            .collect::<Result<_>>()?;
 
         inner_proof.verify(&self.pcs_config, commitment)?;
 
@@ -2575,7 +2589,10 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
 
         let alpha = H::challenge(
             *DST_ALPHA,
-            &[commitment.transcript_hash(COMMIT_INDEX_PERMUTATION_ARGUMENT + 1)],
+            &[
+                commitment.transcript_hash(COMMIT_INDEX_PERMUTATION_ARGUMENT + 1),
+                encode_scalar(psi),
+            ],
         );
 
         let permutation_start_anchor_constraint =
@@ -2587,10 +2604,6 @@ impl<F: Field, G: Field256<BaseField = F>, H: Hasher<G>> CompressedCircuit<F, G,
             );
 
         let public_cell_constraint: G = {
-            let psi = public_cell_challenge::<F, G, H>(
-                commitment.transcript_hash(COMMIT_INDEX_PERMUTATION_ARGUMENT + 1),
-                &public_inputs,
-            );
             let rows: Vec<usize> = public_inputs
                 .keys()
                 .map(Cell::row)
@@ -3503,8 +3516,7 @@ mod tests {
     fn test_tampered_public_cell_is_rejected() {
         let (circuit, mut proof) = prove_vitalik_circuit();
         proof.public_inputs.insert(cell(2, 1), from_const(36));
-        let error = circuit.verify(&proof).unwrap_err();
-        assert!(error.to_string().contains("constraint violation"));
+        assert!(circuit.verify(&proof).is_err());
     }
 
     #[test]
@@ -3517,6 +3529,130 @@ mod tests {
                 .to_string()
                 .contains("doesn't have an opening for public cell")
         );
+    }
+
+    /// Builds the circuit of the forgery tests: it proves `x^2 = y` on the first row, where both
+    /// `x` and `y` are public, and has two more public cells on the second row, which is
+    /// unconstrained.
+    fn build_forgery_circuit() -> Circuit<BS, BS> {
+        let mut builder = CircuitBuilder::<BS, BS>::default();
+        builder.add_gate(0, (var(0) ^ 2) - var(1));
+        builder.declare_public_cells([cell(0, 0), cell(0, 1), cell(1, 0), cell(1, 1)]);
+        builder.build(vitalik_circuit_options()).unwrap()
+    }
+
+    /// Plays a malicious prover that learns the challenges before choosing one of the public
+    /// inputs, the one of cell (0, 0), and returns the resulting proof.
+    ///
+    /// The two witness columns are constant and equal to `x` and `y`, while `claims` are the values
+    /// claimed for the other public cells: (0, 1), (1, 0), and (1, 1), respectively. None of them
+    /// needs to be consistent.
+    ///
+    /// The permutation argument and the quotient are zero, so the final algebraic check passes if
+    /// and only if all the other constraints add up to zero at `xi`:
+    ///
+    ///   L_0 * (x^2 - y) + alpha^4 * (
+    ///     L_0 * ((x - v) + psi * (y - claims[0])) +
+    ///     L_1 * ((x - claims[1]) + psi * (y - claims[2]))
+    ///   ) = 0
+    ///
+    /// with `L_i` being the Lagrange basis of the i-th row at `xi`. The prover solves that for `v`,
+    /// the value that it then claims for cell (0, 0), using the challenges that it would get if
+    /// they weren't bound to the public inputs: `alpha` and `xi` are derived from the Merkle roots
+    /// alone, and `psi` is derived for a placeholder value of cell (0, 0).
+    ///
+    /// The proof is opened at both the unbound `xi` and the one bound to the final public inputs,
+    /// so it always gets to the algebraic check no matter which one the verifier uses.
+    fn forge(
+        circuit: &Circuit<BS, BS>,
+        x: BS,
+        y: BS,
+        claims: [BS; 3],
+    ) -> Proof<BS, BS, Sha2Hash<BS>> {
+        type H = Sha2Hash<BS>;
+        let constant = |value: BS| Polynomial::with_coefficients(vec![value]);
+        let num_quotient_chunks = circuit
+            .as_compressed::<H>()
+            .get_num_quotient_chunks()
+            .unwrap();
+        let mut public_inputs = BTreeMap::from([
+            (cell(0, 0), x),
+            (cell(0, 1), claims[0]),
+            (cell(1, 0), claims[1]),
+            (cell(1, 1), claims[2]),
+        ]);
+
+        let mut committer = circuit.make_committer::<H>();
+        committer.add_base_batch(vec![constant(x), constant(y)]);
+        committer.add_batch(vec![constant(BS::ZERO)]);
+        let constraint_hash = committer.transcript_hash();
+        let psi = public_cell_challenge::<BS, BS, H>(constraint_hash, &public_inputs);
+        let alpha: BS = H::challenge(*DST_ALPHA, &[constraint_hash]);
+        committer.add_batch(vec![constant(BS::ZERO); num_quotient_chunks]);
+        let quotient_hash = committer.transcript_hash();
+        let xi: BS = H::challenge(*DST_XI, &[quotient_hash]);
+
+        let degree_bound = circuit.pcs_config.degree_bound;
+        let omega = Polynomial::<BS>::domain_element2(1, degree_bound);
+        let lagrange_ratio = lagrange0(xi * omega.invert_unwrap(), degree_bound)
+            * lagrange0(xi, degree_bound).invert_unwrap();
+        let v = x
+            + psi * (y - claims[0])
+            + lagrange_ratio * ((x - claims[1]) + psi * (y - claims[2]))
+            + (x * x - y) * alpha.pow_small(4).invert_unwrap();
+        public_inputs.insert(cell(0, 0), v);
+
+        let psi = public_cell_challenge::<BS, BS, H>(constraint_hash, &public_inputs);
+        let bound_xi: BS = H::challenge(*DST_XI, &[quotient_hash, encode_scalar(psi)]);
+        let points = BTreeSet::from([xi, xi * omega, bound_xi, bound_xi * omega]);
+        let (commitment, prover) = committer.commit();
+        let pcs_config = circuit.proof_pcs_config::<H>(&circuit.default_proof_options());
+        Proof {
+            public_inputs,
+            commitment,
+            inner_proof: block_on(prover.prove(&pcs_config, points)).unwrap(),
+            _data: PhantomData,
+        }
+    }
+
+    /// Checks that a proof by [`forge`] is rejected.
+    ///
+    /// This checks the error message because a forged proof is well-formed: it must fail the final
+    /// algebraic check, any other error means that [`forge`] is out of date.
+    fn test_forgery_impl(x: u64, y: u64, claims: [u64; 3]) {
+        let circuit = build_forgery_circuit();
+        let proof = forge(
+            &circuit,
+            from_const(x),
+            from_const(y),
+            claims.map(from_const),
+        );
+        let error = circuit
+            .to_compressed::<Sha2Hash<BS>>()
+            .verify(&proof)
+            .unwrap_err();
+        assert!(error.to_string().contains("constraint violation"));
+    }
+
+    /// The gate is violated and the forged public input, which depends on `alpha` only, makes up
+    /// for it.
+    #[test]
+    fn test_forgery_with_alpha_is_rejected() {
+        test_forgery_impl(3, 10, [10, 3, 10]);
+    }
+
+    /// The value claimed for cell (0, 1) is wrong and the forged public input, which is on the same
+    /// row and depends on `psi` only, makes up for it.
+    #[test]
+    fn test_forgery_with_psi_is_rejected() {
+        test_forgery_impl(3, 9, [10, 3, 9]);
+    }
+
+    /// The value claimed for cell (1, 0) is wrong and the forged public input, which is in the
+    /// same column and depends on `xi` only, makes up for it.
+    #[test]
+    fn test_forgery_with_xi_is_rejected() {
+        test_forgery_impl(3, 9, [9, 4, 9]);
     }
 
     #[test]
@@ -3983,8 +4119,7 @@ mod tests {
         let mut proto = proof.to_proto();
         proto.public_inputs[1].value = utils::store_scalar(from_const(36));
         let proof = Proof::<BS, BS, Sha2Hash<BS>>::from_proto(&proto).unwrap();
-        let error = circuit.verify(&proof).unwrap_err();
-        assert!(error.to_string().contains("constraint violation"));
+        assert!(circuit.verify(&proof).is_err());
     }
 
     #[test]
@@ -4753,7 +4888,7 @@ mod tests {
         assert_eq!(scpf::decode_proof::<BS>(&data, &source).unwrap(), source);
         assert_eq!(
             scpf_body_hash(&data),
-            parse_hash("0xc02e22866bc03e85aca6159e9f0a4a9cd35a31a5155895701052ae150964b1dd")
+            parse_hash("0x6fc507e465b121562af57318005aa129729586757fb4a281e80be7747270beba")
         );
     }
 }

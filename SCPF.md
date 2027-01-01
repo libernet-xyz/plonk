@@ -68,8 +68,8 @@ Everything else is derived by the verifier, mostly from the circuit (see `Compre
   - quotient: the chunks of the quotient, plus one FRI randomizer if the circuit is blinded.
 - The **opened points** are `xi * omega^r` for every rotation `r` of the circuit (which always
   include 0 and 1), `omega` being the generator of the evaluation domain and `xi` the Fiat-Shamir
-  challenge derived from the transcript hash of the 4 Merkle roots. Their evaluations are matched to
-  them by sorting them by increasing value.
+  challenge derived from the transcript hash of the 4 Merkle roots and from `psi`, the challenge that
+  binds the public inputs. Their evaluations are matched to them by sorting them by increasing value.
 - The **number of FRI rounds** is `min(max_rounds, floor(log2(degree_bound) / fold_rate))`.
 - The **number of queries** is `floor((security_bits - grinding_bits) * 2 / blowup_log2) + 1`, with
   the subtraction clamped to 0.

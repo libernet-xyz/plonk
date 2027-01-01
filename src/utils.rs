@@ -20,6 +20,11 @@ pub(crate) fn encode_usize(value: usize) -> H256 {
     H256::from_slice(&bytes)
 }
 
+/// Encodes a field element into an [`H256`] for use in Fiat-Shamir transcripts.
+pub(crate) fn encode_scalar<F: Field>(value: F) -> H256 {
+    H256::from_slice(&value.to_u256().to_big_endian())
+}
+
 /// Encodes a [`Cell`] into an [`H256`] for use in Fiat-Shamir transcripts.
 pub(crate) fn encode_cell(cell: Cell) -> H256 {
     let mut bytes = [0u8; 32];
